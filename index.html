@@ -190,6 +190,18 @@ textarea.t.small{min-height:120px}
 .kcard input.kdesc{width:100%;margin-top:4px;border:none;border-radius:10px;background:var(--bg);color:var(--text);padding:9px 12px;font:inherit;font-size:14px}
 .kcard.off{opacity:.85}
 .shelflog{font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.7}
+.note.flags{display:flex;flex-wrap:wrap;gap:4px;margin-top:-10px;padding-left:0}
+.flag{min-height:32px;padding:0 8px;border:none;background:none;color:var(--muted);font-size:12px;border-radius:10px;text-decoration:underline dotted;text-underline-offset:3px}
+.flag.warn{color:var(--warn);background:rgba(230,194,126,.13);text-decoration:none;font-weight:600}
+.fsec{background:var(--surface);border-radius:14px;padding:12px 14px;margin-bottom:10px;font-size:13px;line-height:1.7}
+.fsec.warn{box-shadow:inset 3px 0 0 var(--warn)}
+.fsec .fh{font-weight:600;margin-bottom:4px}
+.fsec.warn .fh{color:var(--warn)}
+.fsec .fl{font-size:11px;color:var(--muted);margin-top:8px}
+.fsec .ferr{font-family:ui-monospace,Menlo,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word;background:#1c1b19;border-radius:8px;padding:8px 10px;margin-top:2px;user-select:text;-webkit-user-select:text}
+.fsec .ftab{display:grid;grid-template-columns:1fr auto;gap:2px 12px;font-variant-numeric:tabular-nums}
+.fsec .ftab b{font-weight:500;text-align:right}
+.fsec .fd{user-select:text;-webkit-user-select:text}
 .trbar{display:flex;gap:4px;margin:-6px -10px 6px}
 .trbar .act{color:var(--accent)}
 .thinktext.orig{user-select:text;-webkit-user-select:text}
@@ -276,7 +288,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.15.6';
+const APP_VERSION = '0.15.8';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -320,6 +332,8 @@ function shortDate(iso){
   return `${String(y).slice(2)}.${pad2(m)}.${pad2(d)}(${WD[dt.getDay()]})`;
 }
 function jpDate(d = new Date()){ return `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日（${WD[d.getDay()]}）`; }
+// その日のアリサの最初のメッセージに添える日付の一行。メッセージを送った日時から決めるので、いつ送り直しても同じ場所に同じ文が出る（0.15.8）
+const dateLine = ts => `（アプリから：今日は${jpDate(new Date(ts))}）`;
 function monthKey(d = new Date()){ return `${d.getFullYear()}-${pad2(d.getMonth()+1)}`; }
 // 「今回」の区切り：クレジットの請求期間に合わせる（初期は22日〜翌21日）。キーは区切りが始まった月
 function periodStart(d = new Date()){
@@ -536,6 +550,9 @@ function sheetHtml(){
   } else if (sh.type === 'diary'){
     title = '日記を書いてもらう'; cls = 'fit';
     body = diarySheetBody(c, p, sh);
+  } else if (sh.type === 'flag'){
+    title = '送り直し・キャッシュ'; cls = 'fit';
+    body = flagBody((S.msgs[c.id] || [])[sh.i]);
   }
   return `<div class="scrim" data-act="closeSheet"></div>
     <div class="sheet ${cls}" id="sheet" role="dialog" aria-label="${title}"><div class="grab"></div>
@@ -555,6 +572,36 @@ function thinkBody(c, sh){
   else if (!isJa(m.think)) bar = `<div class="trbar"><button class="act" data-act="copyThink">コピー</button></div>`;
   const inner = showOrig ? `<div class="thinktext${isJa(m.think) ? '' : ' orig" lang="en'}">${esc(m.think)}</div>` : `<div class="thinktext">${esc(good)}</div>`;
   return (m.shelf ? `<div class="shelflog">${m.shelf.map(esc).join('<br>')}</div>` : '') + bar + inner;
+}
+// 送り直しの保険が効いたこと（m.fell）と、キャッシュが効かなかったこと（m.miss）の印（0.15.7）
+// キャッシュが5分に落ちたときはお金に効くので、ほかより目立つ色にする
+function withFlags(m, e){ if (e && e.fell && e.fell.length) m.fell = e.fell; if (e && e.miss) m.miss = e.miss; return m; }
+function flagHtml(m, i){
+  const f = m.fell || [], ttl = f.some(x => x.k === 'ttl');
+  let h = '';
+  if (f.length) h += `<button class="flag${ttl ? ' warn' : ''}" data-act="openFlag" data-i="${i}">${ttl ? 'キャッシュが5分になったよ' : '送り直したよ'} ›</button>`;
+  if (m.miss) h += `<button class="flag" data-act="openFlag" data-i="${i}">ここでキャッシュを書き直したよ ›</button>`;
+  return h ? `<div class="note flags">${h}</div>` : '';
+}
+const tokN = n => (n || 0).toLocaleString('ja-JP');
+function flagText(m){
+  const out = [];
+  for (const x of (m.fell || [])) out.push(`【送り直した】${x.d}\n返ってきた断りの文：${x.status}${x.type ? ' ' + x.type : ''}\n${x.msg || '（文なし）'}`);
+  const s = m.miss;
+  if (s) out.push(`【キャッシュを書き直した】\n読み込み ${tokN(s.read)} トークン\n書き込み ${tokN(s.write)} トークン（1時間 ${tokN(s.w1h)}・5分 ${tokN(s.w5m)}）\nふつうの入力 ${tokN(s.input)} トークン\n前の返事のときキャッシュにあった量 ${s.prev != null ? tokN(s.prev) + ' トークン' : 'わからない'}\n前の頼みから ${s.gap} 分\n書き込みにかかったぶん 約${money(s.cost)}\n${s.why.length ? '考えられること：' + s.why.join('／') : '理由はわからない'}`);
+  return out.join('\n\n');
+}
+function flagBody(m){
+  if (!m || (!m.fell && !m.miss)) return '';
+  let h = '';
+  for (const x of (m.fell || [])) h += `<div class="fsec${x.k === 'ttl' ? ' warn' : ''}"><div class="fh">送り直した</div><div class="fd">${esc(x.d)}</div>
+    <div class="fl">返ってきた断りの文</div><div class="ferr">${esc(x.status + (x.type ? ' ' + x.type : ''))}\n${esc(x.msg || '（文なし）')}</div></div>`;
+  const s = m.miss;
+  if (s) h += `<div class="fsec"><div class="fh">ここでキャッシュを書き直した</div>
+    <div class="ftab"><span>読み込み</span><b>${tokN(s.read)} トークン</b><span>書き込み</span><b>${tokN(s.write)} トークン</b><span>　うち1時間</span><b>${tokN(s.w1h)}</b><span>　うち5分</span><b>${tokN(s.w5m)}</b><span>ふつうの入力</span><b>${tokN(s.input)} トークン</b>
+    <span>前の返事のときキャッシュにあった量</span><b>${s.prev != null ? tokN(s.prev) + ' トークン' : 'わからない'}</b><span>前の頼みから</span><b>${s.gap}分</b><span>書き込みにかかったぶん</span><b>約${money(s.cost)}</b></div>
+    <div class="fd" style="margin-top:8px">${s.why.length ? '考えられること：<br>' + s.why.map(w => '・' + esc(w)).join('<br>') : '理由はわからない。前の頼みから1時間以内で、会話を切った直後でもモデルを変えた直後でもないのに、前の返事のときのキャッシュをほとんど読めなかった。'}</div></div>`;
+  return h + `<div class="trbar" style="margin:4px -10px 0"><button class="act" data-act="copyFlag">コピー</button></div>`;
 }
 // ===== サイドバー =====
 function drawerHtml(){
@@ -584,10 +631,10 @@ const whoHtml = (g, id) => { const m = persona(id), c = memberColor(g, id); retu
 // ひとりから見た会話：自分の言葉は assistant、アリサとほかのひとの言葉は名前つきで user
 function groupView(msgs, me){
   return msgs.map(m => {
-    if (m.role === 'user') return { role: 'user', text: '【アリサ】' + (m.text || ''), att: m.att };
+    if (m.role === 'user') return { role: 'user', text: '【アリサ】' + (m.text || ''), att: m.att, ts: m.ts };
     if (m.who === me.id) return { role: 'assistant', text: m.text, shelf: m.shelf, memLog: m.memLog, memUndone: m.memUndone };
     const o = persona(m.who);
-    return { role: 'user', text: `【${o ? o.name : 'だれか'}】` + m.text };
+    return { role: 'user', text: `【${o ? o.name : 'だれか'}】` + m.text, other: true };
   });
 }
 function sceneText(g, members, me, forDiary){
@@ -662,7 +709,7 @@ function chatView(cid){
       }
     } else {
       // 日記は吹き出しではなく、カードで出す（ひらく・保存・消す）
-      if (m.diary){ h += diaryCardHtml(p, m, i, dim); return; }
+      if (m.diary){ h += diaryCardHtml(p, m, i, dim) + flagHtml(m, i); return; }
       if (S.settings.showThink && (m.think || m.shelf)){
         h += `<button class="act thinkbtn" data-act="openThink" data-i="${i}">考えたこと ›</button>`;
       }
@@ -672,6 +719,7 @@ function chatView(cid){
         if (m.memOps && !m.memUndone) h += `<div class="note">${esc(m.notes.join('・'))}<button class="act" data-act="undoMem" data-i="${i}" style="min-height:32px;margin-left:6px">取り消す</button></div>`;
         else h += `<div class="note">${m.memUndone ? 'メモリを元に戻したよ' : esc(m.notes.join('・'))}</div>`;
       }
+      h += flagHtml(m, i);
       if (m.stopped) h += `<div class="note">途中で止めたよ</div>`;
       if (i === msgs.length - 1 && !streaming && ed == null && !(S.diaryRun && S.diaryRun.chatId === cid)){
         h += `<div class="acts l"><button class="act icon" data-act="copy" data-i="${i}" aria-label="コピー">${ICON.copy}</button>
@@ -1161,9 +1209,11 @@ function toApiMessages(msgs){
   const out = [];
   // 道具を使ったこと（m.shelf）は保存した返事に一行だけ残っている。次のアリサのメッセージの頭に、アプリからの一言として送る
   // （道具のやりとりそのものは保存しないので、これがないと「探してない」と思って同じことをくり返す）
-  let used = [];
+  let used = [], day = null;
   msgs.forEach((m, i) => {
     const blocks = [];
+    // 日付：その日のアリサの最初のメッセージの頭に（会話を切ったあとは、残った最初のアリサのメッセージにも）
+    if (S.settings.sendDate && m.role === 'user' && !m.other && m.ts){ const d = ymd(new Date(m.ts)); if (d !== day){ blocks.push({ type: 'text', text: dateLine(m.ts) }); day = d; } }
     if (m.role === 'user' && used.length){ blocks.push({ type: 'text', text: `（アプリから：前の返事のときに、${used.join('。')}）` }); used = []; }
     if (m.role === 'assistant' && m.shelf && m.shelf.length) used.push(...m.shelf);
     if (m.role === 'assistant' && m.memLog && !m.memUndone) used.push(...m.memLog);
@@ -1180,6 +1230,7 @@ function toApiMessages(msgs){
     else out.push({ role: m.role, content: blocks });
   });
   while (out.length && out[0].role !== 'user') out.shift();
+  out.heavyStart = heavyStart(heavy.length);
   return out;
 }
 
@@ -1201,8 +1252,9 @@ function buildSystem(p, cc, memText){
   system.push({ type: 'text', text: `【${p.name}のメモリ（自分で書いたもの）】\n${mem || '（まだ何も書いていない）'}` });
   // ここまでをキャッシュ
   system[system.length - 1].cache_control = cc;
-  // 日付はキャッシュの外（1日1回しか変わらない）
-  if (S.settings.sendDate) system.push({ type: 'text', text: `今日の日付：${jpDate()}` });
+  // 日付は system に置かない（日付が変わるたびに、会話のキャッシュがまるごと書き直しになっていたため。0.15.8）。
+  // その日のアリサの最初のメッセージの頭に、アプリからの一行として添える（dateLine）。ここには決まった一文だけ
+  if (S.settings.sendDate) system.push({ type: 'text', text: '日付は、その日のアリサの最初のメッセージの頭に、アプリが「（アプリから：今日は〇年〇月〇日（〇））」という一行で添える。時間は渡さない。' });
   return system;
 }
 
@@ -1222,6 +1274,37 @@ function sysMemFor(c, p, ttl){
   return mem;
 }
 // 返事でメモリを書き足した・書きかえたら、その返事に一行を残して、本人が知っているメモリを進める（整理が入ったときは残さない＝入れかえる）
+// キャッシュが効かなかった返事を見つける（0.15.7）
+// 前の頼みから1時間以内で、会話を切った直後でもモデルを変えた直後でもないのに、
+// 読み込みが前の返事のときキャッシュにあった量（tok）より5000トークン以上少なく、書き込みが5000トークン以上あったら印を出す（0.15.8。写真のときのような部分的な書き直しも拾う）
+function checkMiss(c, p, prev, u, o, hs){
+  const s = c.sysMem && c.sysMem[p.id];
+  if (!s) return null;
+  const read = u.cache_read_input_tokens || 0, write = u.cache_creation_input_tokens || 0, input = u.input_tokens || 0;
+  const cc = u.cache_creation || null;
+  const w1h = cc ? (cc.ephemeral_1h_input_tokens || 0) : (o.ttl ? write : 0), w5m = cc ? (cc.ephemeral_5m_input_tokens || 0) : (o.ttl ? 0 : write);
+  // 次の返事で比べるために覚えておく
+  Object.assign(s, { tok: read + write, model: p.model, ver: APP_VERSION, hs });
+  if (!prev) return null;
+  const gap = Date.now() - prev.at;
+  if (gap >= 60 * 60000 || prev.cut !== (c.cutAt || 0) || (prev.model && prev.model !== p.model)) return null;
+  if (write < 5000 || (prev.tok ? prev.tok - read < 5000 : read >= write)) return null;
+  const why = [];
+  if (prev.mem !== o.memText) why.push('メモリを今のものに入れかえた（ほかの部屋で書いた・設定で直した・整理した・取り消したなど）');
+  if (prev.hs != null && prev.hs !== hs) why.push('古い写真を一文にした（写真が12枚たまるごとに一度）');
+  if (prev.ver !== APP_VERSION) why.push('アプリを置き直した直後（送る中身が少し変わったかもしれない）');
+  const touched = [...new Set((c.touched || []).filter(x => x.at > prev.at).map(x => x.k))];
+  if (touched.length) why.push(`前の頼みのあとに、${touched.join('・')}`);
+  if (!o.ttl) why.push('この返事は5分のキャッシュで送った（前も5分だったなら、5分あいて切れたのかもしれない）');
+  const inP = (Number(p.priceIn) || 10) / 1e6;
+  return { read, write, w1h, w5m, input, prev: prev.tok || null, gap: Math.round(gap / 60000), why, cost: w1h * inP * 2 + w5m * inP * 1.25 };
+}
+// 会話の中身を変えたこと（書き直し・作り直し・取り消し・日記を消す）を覚えておく。見張りの「考えられること」に使う
+function touchHist(c, k){
+  const now = Date.now();
+  c.touched = (c.touched || []).filter(x => now - x.at < 2 * 3600000);
+  c.touched.push({ at: now, k });
+}
 function noteMemLog(c, p, m, ops, before){
   if (!ops || !ops.length || ops.some(o => o.type !== 'add' && o.type !== 'replace')) return;
   m.memLog = ops.map(o => o.type === 'add' ? `メモリに「${o.text}」と書き足した` : `メモリの「${o.old}」を「${o.new}」に書きかえた`);
@@ -1288,15 +1371,17 @@ async function callClaude(p, apiMsgs, signal, onText, usage, o){
   if (!res.ok){
     let j = null; try { j = await res.json(); } catch(e){}
     const msg = (j && j.error && j.error.message) || '';
+    // 送り直したことは、何を外したかと向こうの断りの文をそのまま覚えておく（返事の下に印を出す。0.15.7）
+    const fell = (k, d) => { (o.fell = o.fell || []).push({ k, d, status: res.status, type: (j && j.error && j.error.type) || '', msg }); return callClaude(p, apiMsgs, signal, onText, usage, o); };
     // キャッシュ1時間が受け付けられなかったときは、普通のキャッシュで送り直す
-    if (res.status === 400 && o.ttl && /ttl/i.test(msg)){ o.ttl = false; return callClaude(p, apiMsgs, signal, onText, usage, o); }
+    if (res.status === 400 && o.ttl && /ttl/i.test(msg)){ o.ttl = false; return fell('ttl', '1時間のキャッシュが受け付けられなかったので、ふつうのキャッシュ（5分）で送り直した。5分あくとキャッシュが切れて、次は全部書き直しになる。'); }
     // 「考える」の指定が受け付けられなかったときは、指定なしで送り直す
     // 「要約を返して」が受け付けられなかったときは、それだけ外して送り直す
-    if (res.status === 400 && o.display && /display|summar/i.test(msg)){ o.display = false; return callClaude(p, apiMsgs, signal, onText, usage, o); }
-    if (res.status === 400 && o.think && /thinking|adaptive/i.test(msg)){ o.think = false; return callClaude(p, apiMsgs, signal, onText, usage, o); }
+    if (res.status === 400 && o.display && /display|summar/i.test(msg)){ o.display = false; return fell('display', '「考えたことを要約で返して」の指定が受け付けられなかったので、それだけ外して送り直した。'); }
+    if (res.status === 400 && o.think && /thinking|adaptive/i.test(msg)){ o.think = false; return fell('think', '「返事の前に考える」が受け付けられなかったので、考えずに送り直した。'); }
     // 日記：「道具を使わない」の指定が受け付けられなかったら道具ごと外す。長さの上限が大きすぎたら、いつもの長さにする
-    if (res.status === 400 && o.noneChoice && /tool_choice|tool choice/i.test(msg)){ o.noneChoice = false; return callClaude(p, apiMsgs, signal, onText, usage, o); }
-    if (res.status === 400 && o.maxTok > MAX_TOKENS && /max_tokens/i.test(msg)){ o.maxTok = MAX_TOKENS; return callClaude(p, apiMsgs, signal, onText, usage, o); }
+    if (res.status === 400 && o.noneChoice && /tool_choice|tool choice/i.test(msg)){ o.noneChoice = false; return fell('tool_choice', '日記：「道具を使わない」（tool_choice: none）の指定が受け付けられなかったので、道具ごと外して送り直した。'); }
+    if (res.status === 400 && o.maxTok > MAX_TOKENS && /max_tokens/i.test(msg)){ const was = o.maxTok; o.maxTok = MAX_TOKENS; return fell('max_tokens', `日記：長さの上限（${was}）が受け付けられなかったので、いつもの上限（${MAX_TOKENS}）にして送り直した。`); }
     throw mkErr(friendly(res.status, msg, j && j.error && j.error.type), `${res.status} ${msg}`);
   }
   const reader = res.body.getReader();
@@ -1349,8 +1434,9 @@ async function converse(p, msgs, signal, onText, cutAt, c){
   const apiMsgs = toApiMessages(cutAt ? msgs.slice(cutAt) : msgs);
   if (cutAt && apiMsgs.length) apiMsgs[0].content.unshift({ type: 'text', text: '（ここより前の会話は、長くなったので省いてある。必要なら search_past で探せる）' });
   const o = { ttl: true, think: p.think !== false, display: true, cacheIdx: apiMsgs.length - 1 };
+  const prev = c && c.sysMem && c.sysMem[p.id] ? Object.assign({}, c.sysMem[p.id]) : null;
   if (c) o.memText = sysMemFor(c, p, true);
-  let shown = '', thoughts = '';
+  let shown = '', thoughts = '', miss = null;
   const notes = [], logs = [], ops = [];
   for (let round = 0; round < 4; round++){
     const sep = shown.trim() ? '\n\n' : '';
@@ -1360,15 +1446,16 @@ async function converse(p, msgs, signal, onText, cutAt, c){
       r = await callClaude(p, apiMsgs, signal, t => onText(shown + sep + t), usage, o);
     } catch (e){
       addCost(p, usage);
-      e.partial = shown; e.notes = notes;
+      e.partial = shown; e.notes = notes; e.fell = o.fell; e.miss = miss;
       throw e;
     }
     addCost(p, usage);
     if (c && c.sysMem && c.sysMem[p.id]) c.sysMem[p.id].at = Date.now();
+    if (round === 0 && c) miss = checkMiss(c, p, prev, usage, o, apiMsgs.heavyStart);
     if (r.text.trim()) shown += sep + r.text;
     const th = r.blocks.filter(b => b.type === 'thinking' && b.thinking).map(b => b.thinking).join('\n\n');
     if (th) thoughts += (thoughts ? '\n\n' : '') + th;
-    if (r.stop !== 'tool_use') return { text: shown, stop: r.stop, notes, thoughts, logs, ops };
+    if (r.stop !== 'tool_use') return { text: shown, stop: r.stop, notes, thoughts, logs, ops, fell: o.fell, miss };
     const results = [];
     for (const b of r.blocks.filter(b => b.type === 'tool_use')){
       const res = await runTool(p, b.name, b.input);
@@ -1381,7 +1468,7 @@ async function converse(p, msgs, signal, onText, cutAt, c){
     apiMsgs.push({ role: 'assistant', content: r.blocks });
     apiMsgs.push({ role: 'user', content: results });
   }
-  return { text: shown, stop: 'end_turn', notes, thoughts, logs, ops };
+  return { text: shown, stop: 'end_turn', notes, thoughts, logs, ops, fell: o.fell, miss };
 }
 
 // 考えたことの日本語訳（開いたときだけ、一番安いモデルで）
@@ -1485,6 +1572,8 @@ async function runGroup(cid, skip){
         if (r.ops && r.ops.length) m.memOps = r.ops;
         if (r.thoughts) m.think = r.thoughts;
         if (r.logs && r.logs.length) m.shelf = r.logs;
+        if (r.fell && r.fell.length) m.fell = r.fell;
+        if (r.miss) m.miss = r.miss;
         noteMemLog(c, mem, m, r.ops, before);
         msgs.push(m);
       }
@@ -1492,7 +1581,7 @@ async function runGroup(cid, skip){
       if (eff.memory !== mem.memory){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; await savePersonas(); }
       if (e.name === 'AbortError'){
         const t = S.stream && S.stream.text;
-        if (t && t.trim()) msgs.push({ role: 'assistant', who: mem.id, text: cleanGroupReply(t, mem, members), ts: Date.now(), stopped: true });
+        if (t && t.trim()) msgs.push(withFlags({ role: 'assistant', who: mem.id, text: cleanGroupReply(t, mem, members), ts: Date.now(), stopped: true }, e));
       } else S.ui.error = { chatId: cid, message: `${mem.name}：${e.message}`, detail: e.detail, retry: true };
       stop = true;
     }
@@ -1536,6 +1625,8 @@ async function runAssistant(cid){
       if (r.ops && r.ops.length) m.memOps = r.ops;
       if (r.thoughts) m.think = r.thoughts;
       if (r.logs && r.logs.length) m.shelf = r.logs;
+      if (r.fell && r.fell.length) m.fell = r.fell;
+      if (r.miss) m.miss = r.miss;
       noteMemLog(c, p, m, r.ops, before);
       msgs.push(m);
     } else {
@@ -1546,7 +1637,7 @@ async function runAssistant(cid){
     if (e.notes && e.notes.length) toast(e.notes.join('・'));
     if (e.name === 'AbortError'){
       const t = S.stream && S.stream.text;
-      if (t && t.trim()) msgs.push({ role: 'assistant', text: t, ts: Date.now(), stopped: true });
+      if (t && t.trim()) msgs.push(withFlags({ role: 'assistant', text: t, ts: Date.now(), stopped: true }, e));
     } else {
       S.ui.error = { chatId: cid, message: e.message, detail: e.detail, retry: true };
     }
@@ -1678,8 +1769,10 @@ ${nPhotos ? `【写真】置く写真の番号を空白で区切って\n` : ''}�
 async function diaryRequest(sub, view, writer, opts){
   const refs = [], out = [];
   const MAX_IMG = 100; // 一度に送れる写真の上限
+  let day = null;
   for (let k = 0; k < sub.length; k++){
     const m = sub[k], v = view[k], blocks = [];
+    if (S.settings.sendDate && m.role === 'user' && m.ts){ const d = ymd(new Date(m.ts)); if (d !== day){ blocks.push({ type: 'text', text: dateLine(m.ts) }); day = d; } }
     const att = m.att || [];
     for (let j = 0; j < att.length; j++){
       const a = att[j];
@@ -1704,9 +1797,11 @@ async function diaryRequest(sub, view, writer, opts){
   if (!out.length || out[0].role !== 'user') out.unshift({ role: 'user', content: [head] });
   else out[0].content.unshift(head);
   const ask = { type: 'text', text: diaryAsk(writer, opts, refs.length) };
+  // 書く日が会話の日と違うとき（あとから頼んだとき）は、お願いの前に今日の日付も添える
+  const today = S.settings.sendDate && day !== ymd() ? [{ type: 'text', text: dateLine(Date.now()) }] : [];
   const last = out[out.length - 1];
-  if (last.role === 'user') last.content.push(ask);
-  else out.push({ role: 'user', content: [ask] });
+  if (last.role === 'user') last.content.push(...today, ask);
+  else out.push({ role: 'user', content: [...today, ask] });
   return { apiMsgs: out, refs };
 }
 // system と道具は、ふだんの会話と同じもの（キャッシュがそのまま効く）。道具は「使わない」を指定する
@@ -1763,6 +1858,7 @@ async function makeDiary(cid, opts){
     const m = { role: 'assistant', ts: Date.now(), text: `（日記『${diaryTitle(d, writer)}』を書いて、アリサに渡した）`, diary: { src: r.text, photos: refs, days: opts.days.slice(), model: eff.model } };
     if (r.stop === 'max_tokens') m.diary.cut = true;
     if (isGroup(room)) m.who = writer.id;
+    if (o.fell && o.fell.length) m.fell = o.fell;
     msgs.push(m);
     c.updatedAt = Date.now();
     await saveMsgs(cid); await saveChats();
@@ -2077,6 +2173,7 @@ const actions = {
     const msgs = await getMsgs(cid);
     if (S.ui.editIndex != null){
       const ec = chat(cid);
+      touchHist(ec, 'メッセージを書き直した');
       await revertRemoved(ec, msgs.splice(S.ui.editIndex));
       if (ec.cutAt && ec.cutAt >= msgs.length){ ec.cutAt = 0; }
       if (ec.cutOffer != null && ec.cutOffer >= msgs.length) ec.cutOffer = null;
@@ -2111,6 +2208,7 @@ const actions = {
     if (S.diaryRun && S.diaryRun.chatId === cid) return;
     const removed = [];
     while (msgs.length && msgs[msgs.length - 1].role === 'assistant') removed.push(msgs.pop());
+    touchHist(chat(cid), '作り直した');
     await revertRemoved(chat(cid), removed);
     await saveMsgs(cid);
     runAssistant(cid);
@@ -2144,7 +2242,8 @@ const actions = {
     const { mem, ok } = revertMemOps(p, m.memOps);
     if (!ok && !confirm('そのあとにメモリが変わっているので、全部は元に戻せないかも。戻せるところだけ戻す？')) return;
     p.memory = mem; m.memUndone = true;
-    await savePersonas(); await saveMsgs(cid);
+    touchHist(c, 'メモリの書きこみを取り消した');
+    await savePersonas(); await saveMsgs(cid); await saveChats();
     toast('メモリを元に戻したよ'); render({ keepScroll: true });
   },
   async organizeLater(){
@@ -2209,6 +2308,13 @@ const actions = {
     // 画面ごと出し直すとカクッとなるので、中身だけ描き直す
     const b = $('#sheet .sbody');
     if (b){ b.innerHTML = thinkBody(c, sh); b.scrollTop = 0; } else render({ keepScroll: true });
+  },
+  openFlag(t){ S.ui.sheet = { type: 'flag', i: Number(t.dataset.i) }; render({ keepScroll: true }); },
+  async copyFlag(){
+    const sh = S.ui.sheet, m = sh && (S.msgs[S.view.id] || [])[sh.i];
+    if (!m) return;
+    try { await navigator.clipboard.writeText(flagText(m)); toast('コピーしたよ'); }
+    catch(e){ toast('コピーできなかったよ'); }
   },
   async copyThink(){
     const sh = S.ui.sheet, m = sh && (S.msgs[S.view.id] || [])[sh.i];
@@ -2339,6 +2445,7 @@ const actions = {
     if (!msgs || !msgs[i] || !msgs[i].diary) return;
     if (!confirm('この日記を消す？（保存したファイルは消えないよ）')) return;
     msgs.splice(i, 1);
+    touchHist(c, '日記を消した');
     // 日記より後ろの番号がひとつずつ前にずれる
     if (c.cutAt && c.cutAt > i) c.cutAt--;
     if (c.cutOffer != null && c.cutOffer > i) c.cutOffer--;
