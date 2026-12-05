@@ -288,7 +288,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.15.8';
+const APP_VERSION = '0.15.9';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -1105,7 +1105,7 @@ const MEMORY_LATER = '書いたことは、しばらくのあいだメモリの�
 const MEMORY_RULES = 'メモリの書き方：言葉は自分の声で書く（事務的にそろえない）。出来事は全部は残さない。ただし約束など、この先に関わる大事な出来事は残す。変化は必ず残し、「こうしてね→わかった」で終わらせず、何がどう変わったかまで書く。古くなったことは書き足さずに書き換える。その場限りのことや推測は入れない。';
 const TOOLS = [
   { name: 'memory_add',
-    description: '自分のメモリに書き足す。メモリのことは毎回考えなくていい。いちばん大事なのは目の前の会話。はっきりした約束や、関係や暮らしの大きな変化が出てきたときだけ、自分の判断で書いていい。迷ったら書かない。ひとつの会話で何度も書かない。アリサに「覚えといて」と言われたら必ず書く。すでに書いてあることの更新なら memory_replace を使う。' + MEMORY_LATER + MEMORY_RULES,
+    description: '自分のメモリに書き足す。メモリのことは毎回考えなくていい。いちばん大事なのは目の前の会話。はっきりした約束や、関係や暮らしの大きな変化が出てきたときだけ、自分の判断で書いていい。迷ったら書かない。回数に決まりはないよ。小さいことを何度も書き足さなくていいけど、大事なことが出てきたら、同じ会話で2回目でも書いていいからね。アリサに「覚えといて」と言われたら必ず書く。すでに書いてあることの更新なら memory_replace を使う。' + MEMORY_LATER + MEMORY_RULES,
     input_schema: { type: 'object', properties: { text: { type: 'string', description: '書き足す内容' } }, required: ['text'] } },
   { name: 'memory_replace',
     description: '自分のメモリの一部を書きかえる（すでに書いてあることに変化があったとき）。使いどきと書き方は memory_add と同じ。' + MEMORY_LATER,
