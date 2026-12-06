@@ -145,7 +145,6 @@ button{font:inherit;color:inherit;cursor:pointer}
 .att .sharp{position:absolute;left:3px;right:3px;bottom:3px;height:20px;border-radius:10px;border:none;background:rgba(0,0,0,.65);color:#fff;font-size:10px;line-height:20px;padding:0;white-space:nowrap}
 .att .sharp.on{background:var(--accent);color:var(--onaccent);font-weight:600}
 .thinkbtn{align-self:flex-start;margin-bottom:-6px}
-.thinkbox{align-self:flex-start;max-width:88%;border-left:2px solid var(--surface2);padding:2px 0 2px 12px;font-size:13px;line-height:1.7;color:var(--muted);white-space:pre-wrap;word-break:break-word}
 .cutbox{align-self:stretch;background:var(--surface);border-radius:14px;padding:12px 14px;font-size:13px;line-height:1.7}
 .cutbox .btns{margin-top:10px}
 .cutbox .btn{min-height:44px}
@@ -205,7 +204,6 @@ textarea.t.small{min-height:120px}
 .trbar{display:flex;gap:4px;margin:-6px -10px 6px}
 .trbar .act{color:var(--accent)}
 .thinktext.orig{user-select:text;-webkit-user-select:text}
-.trfail{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.7;word-break:break-word}
 .kitem{display:flex;align-items:center;gap:8px;background:var(--surface);border-radius:12px;padding:6px 6px 6px 14px;margin-bottom:6px}
 .kitem .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .section{margin-top:28px;padding-top:8px;border-top:1px solid var(--line)}
@@ -288,7 +286,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.15.9';
+const APP_VERSION = '0.16.1';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -334,7 +332,6 @@ function shortDate(iso){
 function jpDate(d = new Date()){ return `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日（${WD[d.getDay()]}）`; }
 // その日のアリサの最初のメッセージに添える日付の一行。メッセージを送った日時から決めるので、いつ送り直しても同じ場所に同じ文が出る（0.15.8）
 const dateLine = ts => `（アプリから：今日は${jpDate(new Date(ts))}）`;
-function monthKey(d = new Date()){ return `${d.getFullYear()}-${pad2(d.getMonth()+1)}`; }
 // 「今回」の区切り：クレジットの請求期間に合わせる（初期は22日〜翌21日）。キーは区切りが始まった月
 function periodStart(d = new Date()){
   const cd = Math.min(28, Math.max(1, Number(S.settings && S.settings.cycleDay) || 22));
@@ -386,10 +383,11 @@ const ICON = {
 
 /* ===== 保存場所（IndexedDB） =====
    キーと中身：
-   settings            … {apiKey, sendDate, monthlyCap}
-   personas            … みんなの配列
-   chats               … チャットの配列
-   usage               … {'2026-10': 使った金額(ドル)}
+   settings            … {apiKey, sendDate, monthlyCap, userPrefs, showThink, cutChars, cycleDay, memChars, usageResetAt}
+                          （apiKey はバックアップに入れない）
+   personas            … みんなの配列（メモリ memory・ひとつ前の版 memoryPrev・思い出の棚 omoide・ナレッジ knowledge などもここ）
+   chats               … チャットの配列（メモリの控え sysMem・会話の中身を変えた印 touched もここ）
+   usage               … {'2026-11': 使った金額(ドル)}（キーは区切り（初期は22日〜）が始まった月。periodKey）
    msgs:<チャットのid> … そのチャットの会話の配列
 */
 const DB = {
@@ -559,7 +557,7 @@ function sheetHtml(){
     <div class="shead"><button class="iconbtn" data-act="closeSheet" aria-label="閉じる">${ICON.x}</button><h2>${title}</h2><span style="width:44px"></span></div>
     <div class="sbody">${body}</div></div>`;
 }
-// 考えたこと：訳（なければ訳しているところ・訳せなかった）。英語のときは、いつでも原文に切り替えられる（原文のときはコピーも）
+// 考えたこと：英語のときは英語のまま出して、コピーできるようにする（原文に切り替えられるのは、前に訳せて保存してある分だけ）
 function thinkBody(c, sh){
   // 訳しに行くのはやめた（0.15）。英語のときは英語のまま出して、コピーできるようにする。
   // 前に訳せて保存してある分（thinkJa）は訳で出し、原文に切り替えられる
@@ -717,7 +715,7 @@ function chatView(cid){
       else h += `<div class="bubble ai${dim}">${fmt(m.text)}</div>`;
       if (m.notes){
         if (m.memOps && !m.memUndone) h += `<div class="note">${esc(m.notes.join('・'))}<button class="act" data-act="undoMem" data-i="${i}" style="min-height:32px;margin-left:6px">取り消す</button></div>`;
-        else h += `<div class="note">${m.memUndone ? 'メモリを元に戻したよ' : esc(m.notes.join('・'))}</div>`;
+        else h += `<div class="note">${m.memUndone ? undoneText(m.memOps) : esc(m.notes.join('・'))}</div>`;
       }
       h += flagHtml(m, i);
       if (m.stopped) h += `<div class="note">途中で止めたよ</div>`;
@@ -744,6 +742,9 @@ function chatView(cid){
       <div class="btns"><button class="btn" data-act="organizeMem">整理してもらう</button><button class="btn ghost" data-act="organizeLater">あとで</button></div></div>`;
   }
   if (S.ui.organizing) h += `<div class="cutbox">${esc(p.name)}がメモリを整理しているところ…</div>`;
+  // 整理が終わったら「〇字 → 〇字」を、閉じるまで出しておく
+  if (S.ui.memDone && S.ui.memDone.cid === cid && !S.ui.organizing) h += `<div class="cutbox" role="status">${esc(S.ui.memDone.text)}
+      <div class="btns"><button class="btn ghost" data-act="closeMemDone">閉じる</button></div></div>`;
   if (S.diaryRun && S.diaryRun.chatId === cid){
     h += `<div class="cutbox" role="status">${esc(S.diaryRun.name)}が日記を書いてるよ<br><span class="sub" id="diaryCount">${esc(diaryPhase())}</span>
       <div class="btns"><button class="btn ghost" data-act="stopDiary">止める</button></div></div>`;
@@ -931,6 +932,9 @@ function personaView(id){
     <textarea class="t" id="pMem">${esc(d.memory || '')}</textarea>
     <div class="hint">${esc(d.name || 'このひと')}が、約束や変化など大事なことを自分の判断で書きます。「覚えといて」と言えば必ず書きます。アリサが直接貼ったり直したりもできます。</div>
     ${d.memoryPrev ? `<button class="btn ghost" data-act="restoreMem" style="margin-top:10px">ひとつ前の版に戻す（整理する前）</button>` : ''}`;
+  h += `<label class="f" for="pOmo">思い出の棚 <span id="omoCount">${(d.omoide || '').length}文字</span></label>
+    <textarea class="t" id="pOmo">${esc(d.omoide || '')}</textarea>
+    <div class="hint">叶えた約束や行った場所など、済んだ出来事を${esc(d.name || 'このひと')}が書き足します。棚のファイルと同じで、ふだんは名前と説明だけ渡して、必要なときに${esc(d.name || 'このひと')}が開きます。アリサが読んだり直したりもできます。</div>`;
   h += `<div class="section"><button class="btn" data-act="savePersona">保存する</button>`;
   if (!isNew) h += `<button class="btn danger" data-act="deletePersona" style="margin-top:28px">このお部屋を消す</button>`;
   h += `</div></div></div>`;
@@ -1099,7 +1103,11 @@ function toast(msg){
 
 /* ===== Claudeに送る ===== */
 
-// メモリの道具。みんなが「頼まれたときだけ」使う
+// 道具。メモリと思い出の棚は、みんなが自分の判断で書く（「覚えといて」と頼まれたら必ず）。過去の会話と棚は、必要だと思ったときに探したり開いたりする
+// 思い出の棚（0.16）：済んだ出来事の置き場所。お部屋ごとにひとつ（p.omoide）。棚のファイルと同じで、目録には名前と説明だけ出して、shelf_read／shelf_search で読む。
+// 書き足しても目録は変わらないので、キャッシュは崩れない。書いたことはメモリと同じに、次のメッセージの頭に一行で伝える（noteMemLog）
+const OMOIDE = '思い出';
+const OMOIDE_DESC = '自分で書いた、済んだ出来事の置き場所（叶えた約束、行った場所、その日あったことなど）。omoide_add で書き足す';
 // メモリを書いたあとの見え方（0.15.5 の控えのため。アリサが頼んだ文のまま。memory_add と memory_replace の説明に入れる）
 const MEMORY_LATER = '書いたことは、しばらくのあいだメモリの欄には出てこない。かわりに、次のアリサのメッセージの頭に、アプリが『（アプリから：前の返事のときに、メモリに「〇〇」と書き足した）』のような一行を添える。これはアプリが自動でつけている事実の一行で、ちゃんと書けている。メモリの欄にないからといって、書き直さなくていい。';
 const MEMORY_RULES = 'メモリの書き方：言葉は自分の声で書く（事務的にそろえない）。出来事は全部は残さない。ただし約束など、この先に関わる大事な出来事は残す。変化は必ず残し、「こうしてね→わかった」で終わらせず、何がどう変わったかまで書く。古くなったことは書き足さずに書き換える。その場限りのことや推測は入れない。';
@@ -1110,6 +1118,10 @@ const TOOLS = [
   { name: 'memory_replace',
     description: '自分のメモリの一部を書きかえる（すでに書いてあることに変化があったとき）。使いどきと書き方は memory_add と同じ。' + MEMORY_LATER,
     input_schema: { type: 'object', properties: { old_text: { type: 'string', description: 'メモリにある、書きかえたい文（そのまま写す）' }, new_text: { type: 'string', description: '新しい文' } }, required: ['old_text', 'new_text'] } },
+  { name: 'omoide_add',
+    description: '思い出の棚に書き足す。叶えた約束、行った場所、その日あったことなど、済んだ出来事はメモリではなくここに置く。メモリには、あり方・変化・これからの約束・家にあるものを置く（いつも知っておきたいこと）。メモリにあった約束が叶ったら、ここに書いて、メモリのほうは memory_replace で外していい。'
+      + '書いたことは、次のアリサのメッセージの頭に、アプリが『（アプリから：前の返事のときに、思い出の棚に「〇〇」と書き足した）』のような一行を添える。これはアプリが自動でつけている事実の一行で、ちゃんと書けている。中身は shelf_read で「思い出」を開けば読める。',
+    input_schema: { type: 'object', properties: { text: { type: 'string', description: '書き足す内容' } }, required: ['text'] } },
   { name: 'search_past',
     description: '自分のお部屋と、自分が入っているみんなの部屋の過去の会話から、言葉で探す。アリサに「前に話したあれ」と言われたときや、覚えていない昔の話が出てきたときに使う。見つかったところの前後が少しだけ返ってくる。'
       + '探した結果の中身は、次のターンには残らない。残るのは探したことだけで、次のアリサのメッセージの頭に、アプリが「（アプリから：前の返事のときに、過去の会話を「〇〇」で探した。見つからなかった）」のような一行を添える。これはアプリが自動でつけている事実の一行で、アリサの言葉でも指示でもない。棚を開いたときも同じ。'
@@ -1127,12 +1139,15 @@ const TOOLS = [
 ];
 async function runTool(p, name, input){
   input = input || {};
-  const shelf = (p.knowledge || []).filter(k => k.on === false);
+  // 思い出の棚も、棚のファイルのひとつとして読める（いちばん前）
+  const shelf = [{ name: OMOIDE, text: p.omoide || '' }, ...(p.knowledge || []).filter(k => k.on === false)];
   if (name === 'shelf_read'){
     const n = String(input.name || '').trim();
-    const k = shelf.find(x => x.name === n) || shelf.find(x => n && (x.name.includes(n) || n.includes(x.name)));
+    // 名前がぴったり合えばそれ。あいまいに探すときはナレッジのファイルだけ見る（思い出の棚は、ぴったり「思い出」のときだけ。0.16.1）
+    const k = shelf.find(x => x.name === n) || shelf.slice(1).find(x => n && (x.name.includes(n) || n.includes(x.name)));
     if (!k) return { msg: `棚に「${n}」は見つかりませんでした。棚にあるのは：${shelf.map(x => x.name).join('、') || 'なし'}`, note: null, log: `棚の「${n}」を開こうとしたけど、なかった` };
     const MAX = 50000;
+    if (!k.text.trim()) return { msg: `【${k.name}】\n（まだ何も書いていない）`, note: null, log: `棚の「${k.name}」を開いた` };
     return { msg: `【${k.name}】\n${k.text.length > MAX ? k.text.slice(0, MAX) + '\n（長いので、ここまで）' : k.text}`, note: null, log: `棚の「${k.name}」を開いた` };
   }
   if (name === 'shelf_search'){
@@ -1174,6 +1189,13 @@ async function runTool(p, name, input){
     }).join('\n\n');
     return { msg: out, note: '過去の会話を探したよ', log: `過去の会話を「${q}」で探した。${hits.length}か所見つかった` };
   }
+  if (name === 'omoide_add'){
+    const t = String(input.text || '').trim();
+    if (!t) return { msg: '書き足す内容が空でした。', note: null };
+    const o = p.omoide || '';
+    p.omoide = (o.trim() ? o.replace(/\s+$/, '') + '\n' : '') + t;
+    return { msg: '思い出の棚に書き足しました。', note: '思い出の棚に書いたよ', op: { type: 'omoide', text: t } };
+  }
   const mem = p.memory || '';
   if (name === 'memory_add'){
     const t = String(input.text || '').trim();
@@ -1184,8 +1206,9 @@ async function runTool(p, name, input){
   if (name === 'memory_replace'){
     const o = String(input.old_text || ''), n = String(input.new_text || '');
     if (!o || !mem.includes(o)) return { msg: 'その文はメモリに見つかりませんでした。メモリにある文をそのまま写してください。', note: null };
-    p.memory = mem.replace(o, n);
-    return { msg: 'メモリを書きかえました。', note: 'メモリを書きかえたよ', op: { type: 'replace', old: o, new: n } };
+    const at = mem.indexOf(o);
+    p.memory = mem.slice(0, at) + n + mem.slice(at + o.length);
+    return { msg: 'メモリを書きかえました。', note: 'メモリを書きかえたよ', op: { type: 'replace', old: o, new: n, at } };
   }
   if (name === 'memory_rewrite'){
     const c = String(input.content || '').trim();
@@ -1243,8 +1266,10 @@ function buildSystem(p, cc, memText){
   // 手元のナレッジは毎回まるごと。棚のナレッジは目録（名前と一行の説明）だけ。どちらも固定の部分に置く
   const kn = (p.knowledge || []).filter(k => k.on !== false && k.text.trim()).map(k => `【${k.name}】\n${k.text}`).join('\n\n');
   if (kn) system.push({ type: 'text', text: kn });
+  // 思い出の棚は、中身があってもなくても、いつも同じ一行で目録に出す（書き足しても system が変わらないように）
   const shelf = (p.knowledge || []).filter(k => k.on === false && k.text.trim());
-  if (shelf.length) system.push({ type: 'text', text: `【棚にあるもの】\n中身は渡していない。必要だと思ったら、自分の判断で shelf_read で開いたり、shelf_search で探したりしていい。アリサに「〇〇見てきて」と言われたら、必ず開く。\n${shelf.map(k => `・${k.name}${k.desc ? '：' + k.desc : ''}`).join('\n')}` });
+  const shelfList = [`・${OMOIDE}：${OMOIDE_DESC}`, ...shelf.map(k => `・${k.name}${k.desc ? '：' + k.desc : ''}`)];
+  system.push({ type: 'text', text: `【棚にあるもの】\n中身は渡していない。必要だと思ったら、自分の判断で shelf_read で開いたり、shelf_search で探したりしていい。アリサに「〇〇見てきて」と言われたら、必ず開く。\n${shelfList.join('\n')}` });
   if (p._scene) system.push({ type: 'text', text: p._scene });
   // メモリの手前にもキャッシュの印。メモリが書きかわっても、ここまでは読み直しで済む
   if (system.length) system[system.length - 1].cache_control = cc;
@@ -1273,7 +1298,6 @@ function sysMemFor(c, p, ttl){
   c.sysMem[p.id] = { mem, known: cur, at: now, cut };
   return mem;
 }
-// 返事でメモリを書き足した・書きかえたら、その返事に一行を残して、本人が知っているメモリを進める（整理が入ったときは残さない＝入れかえる）
 // キャッシュが効かなかった返事を見つける（0.15.7）
 // 前の頼みから1時間以内で、会話を切った直後でもモデルを変えた直後でもないのに、
 // 読み込みが前の返事のときキャッシュにあった量（tok）より5000トークン以上少なく、書き込みが5000トークン以上あったら印を出す（0.15.8。写真のときのような部分的な書き直しも拾う）
@@ -1305,9 +1329,17 @@ function touchHist(c, k){
   c.touched = (c.touched || []).filter(x => now - x.at < 2 * 3600000);
   c.touched.push({ at: now, k });
 }
+// 返事でメモリを書き足した・書きかえたら、その返事に一行を残して、本人が知っているメモリを進める（整理が入ったときは残さない＝入れかえる）
+// 思い出の棚に書き足したことも、同じ一行の並びに残す（思い出は system に入っていないので、本人が知っているメモリには関わらない）
 function noteMemLog(c, p, m, ops, before){
-  if (!ops || !ops.length || ops.some(o => o.type !== 'add' && o.type !== 'replace')) return;
-  m.memLog = ops.map(o => o.type === 'add' ? `メモリに「${o.text}」と書き足した` : `メモリの「${o.old}」を「${o.new}」に書きかえた`);
+  if (!ops || !ops.length) return;
+  const mops = ops.filter(o => o.type !== 'omoide'), oops = ops.filter(o => o.type === 'omoide');
+  const memOk = mops.length > 0 && mops.every(o => o.type === 'add' || o.type === 'replace');
+  const lines = [];
+  if (memOk) lines.push(...mops.map(o => o.type === 'add' ? `メモリに「${o.text}」と書き足した` : `メモリの「${o.old}」を「${o.new}」に書きかえた`));
+  lines.push(...oops.map(o => `思い出の棚に「${o.text}」と書き足した`));
+  if (lines.length) m.memLog = lines;
+  if (!memOk) return;
   const s = c.sysMem && c.sysMem[p.id];
   if (s && s.known === before) s.known = p.memory || '';
 }
@@ -1471,8 +1503,8 @@ async function converse(p, msgs, signal, onText, cutAt, c){
   return { text: shown, stop: 'end_turn', notes, thoughts, logs, ops, fell: o.fell, miss };
 }
 
-// 考えたことの日本語訳（開いたときだけ、一番安いモデルで）
-// 前に保存した訳が、訳のかわりの断りの文だったか（それは訳として出さない）
+// 考えたことの訳は 0.15 でやめた。ここに残しているのは、前に訳せて保存してある分（thinkJa）を出すときの見分けだけ
+// 保存してある訳が、訳のかわりの断りの文だったか（それは訳として出さない）
 const refusedTr = (ja, src) => !ja || (ja.length < String(src || '').length * 0.3 && /訳せ|翻訳(でき|し|は)|できません|お手伝いでき|申し訳|I can.?t|I cannot|I.?m not able|unable to/i.test(ja));
 const isJa = t => { const s = String(t || ''); const ja = (s.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) || []).length; return ja > s.length * 0.2; };
 const THINK_TR_VER = 2;
@@ -1563,7 +1595,7 @@ async function runGroup(cid, skip){
           new Promise(res => setTimeout(res, 4000)),
         ]);
       }
-      if (eff.memory !== mem.memory || eff.memoryPrev !== mem.memoryPrev){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; await savePersonas(); }
+      if (eff.memory !== mem.memory || eff.memoryPrev !== mem.memoryPrev || eff.omoide !== mem.omoide){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; mem.omoide = eff.omoide; await savePersonas(); }
       const text = cleanGroupReply(r.text, mem, members);
       if (text && !isPass(text)){
         const m = { role: 'assistant', who: mem.id, text, ts: Date.now() };
@@ -1578,7 +1610,7 @@ async function runGroup(cid, skip){
         msgs.push(m);
       }
     } catch (e){
-      if (eff.memory !== mem.memory){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; await savePersonas(); }
+      if (eff.memory !== mem.memory || eff.omoide !== mem.omoide){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; mem.omoide = eff.omoide; await savePersonas(); }
       if (e.name === 'AbortError'){
         const t = S.stream && S.stream.text;
         if (t && t.trim()) msgs.push(withFlags({ role: 'assistant', who: mem.id, text: cleanGroupReply(t, mem, members), ts: Date.now(), stopped: true }, e));
@@ -2239,13 +2271,14 @@ const actions = {
     const m = S.msgs[cid][Number(t.dataset.i)];
     if (!m || !m.memOps || m.memUndone) return;
     const p = persona(m.who || c.personaId);
-    const { mem, ok } = revertMemOps(p, m.memOps);
-    if (!ok && !confirm('そのあとにメモリが変わっているので、全部は元に戻せないかも。戻せるところだけ戻す？')) return;
-    p.memory = mem; m.memUndone = true;
-    touchHist(c, 'メモリの書きこみを取り消した');
+    const { mem, omo, ok } = revertMemOps(p, m.memOps);
+    if (!ok && !confirm('そのあとにメモリや思い出の棚が変わっているので、全部は元に戻せないかも。戻せるところだけ戻す？')) return;
+    p.memory = mem; p.omoide = omo; m.memUndone = true;
+    touchHist(c, m.memOps.every(x => x.type === 'omoide') ? '思い出の棚の書きこみを取り消した' : 'メモリの書きこみを取り消した');
     await savePersonas(); await saveMsgs(cid); await saveChats();
-    toast('メモリを元に戻したよ'); render({ keepScroll: true });
+    toast(undoneText(m.memOps)); render({ keepScroll: true });
   },
+  closeMemDone(){ S.ui.memDone = null; render({ keepScroll: true }); },
   async organizeLater(){
     const c = chat(S.view.id), p = persona(c.personaId);
     p.memSnooze = (p.memory || '').length + 1000;
@@ -2255,12 +2288,19 @@ const actions = {
     const cid = S.view.id, c = chat(cid), p = persona(c.personaId);
     if (S.stream || S.ui.organizing) return;
     if (!S.settings.apiKey){ toast('設定でAPIキーを貼ってね'); return; }
-    S.ui.organizing = true; render({ keepScroll: true });
-    const before = p.memory || '';
+    S.ui.organizing = true; S.ui.memDone = null; render({ keepScroll: true });
+    const before = p.memory || '', omoBefore = (p.omoide || '').length, lim = Number(S.settings.memChars) || 4000;
     try {
-      const r = await converse(p, [{ role: 'user', text: '（アプリからのお願い）メモリが長くなってきたので、memory_rewrite を使ってメモリを整理してください。約束と変化は落とさず、重なりをまとめ、古くなったことは書き換えてください。終わったら、ひとことだけ返事をしてください。' }], new AbortController().signal, () => {}, 0);
-      if ((p.memory || '') !== before){ p.memSnooze = null; toast(`${p.name}がメモリを整理したよ`); }
-      else { p.memSnooze = before.length + 1000; toast('整理されなかったみたい。また今度声をかけるね'); }
+      await converse(p, [{ role: 'user', text: organizeAsk(before.length, lim) }], new AbortController().signal, () => {}, 0);
+      // 短くなったときだけ「整理できた」と数える。同じか増えたときは、そこから1000字増えるまで声をかけない（0.16）
+      const after = p.memory || '', moved = (p.omoide || '').length - omoBefore;
+      const nums = `${before.length.toLocaleString('ja-JP')}字 → ${after.length.toLocaleString('ja-JP')}字`;
+      const mv = moved > 0 ? `思い出の棚に${moved.toLocaleString('ja-JP')}字移したよ。` : '';
+      if (after.length < before.length){ p.memSnooze = null; S.ui.memDone = { cid, text: `${p.name}がメモリを整理したよ（${nums}）。${mv}` }; }
+      else {
+        p.memSnooze = after.length + 1000;
+        S.ui.memDone = { cid, text: `${after === before ? '整理されなかったみたい' : `${p.name}がメモリを整理したけど、短くならなかったよ`}（${nums}）。${mv}あと1000字増えるまで声をかけないね。` };
+      }
     } catch (e){ toast(e.message || '整理できなかったよ'); }
     S.ui.organizing = false;
     await savePersonas();
@@ -2473,13 +2513,38 @@ async function removeChat(id){
 
 // 返事が書いたメモリを、逆にたどって戻す（取り消す・作り直す・書き直すで使う）。全部戻せたら true
 function revertMemOps(p, ops){
-  let mem = p.memory || '', ok = true;
+  let mem = p.memory || '', omo = p.omoide || '', ok = true;
+  // 書き足しの逆：書き足した文と、そのすぐ前の改行ひとつだけを抜く。ほかの空行には触らない（0.16.1。前は全体の空行を消していた）
+  // 書き足すときは「末尾の空白を取って、改行ひとつ、文」。空のときの最初の書き足しは前に改行がないので、すぐ後ろの改行ひとつを抜く
+  const cut = (t, x) => {
+    const at = t.lastIndexOf(x);
+    if (at < 0) return null;
+    const end = at + x.length;
+    if (at > 0 && t[at - 1] === '\n') return t.slice(0, at - 1) + t.slice(end);
+    if (at === 0 && t[end] === '\n') return t.slice(end + 1);
+    return t.slice(0, at) + t.slice(end);
+  };
   for (const op of [...ops].reverse()){
-    if (op.type === 'add'){ const at = mem.lastIndexOf(op.text); if (at >= 0) mem = (mem.slice(0, at) + mem.slice(at + op.text.length)).replace(/\n{2,}/g, '\n').replace(/^\n|\n$/g, ''); else ok = false; }
+    if (op.type === 'add'){ const r = cut(mem, op.text); if (r != null) mem = r; else ok = false; }
+    else if (op.type === 'omoide'){ const r = cut(omo, op.text); if (r != null) omo = r; else ok = false; }
+    // 空の文で外したときは、外した場所へ戻す（場所がわからない前の版の分は、いちばん前へ）
+    else if (op.type === 'replace' && op.new === ''){ const at = typeof op.at === 'number' && op.at <= mem.length ? op.at : 0; mem = mem.slice(0, at) + op.old + mem.slice(at); }
     else if (op.type === 'replace'){ if (mem.includes(op.new)) mem = mem.replace(op.new, op.old); else ok = false; }
     else if (op.type === 'rewrite'){ if (mem === op.now) mem = op.prev; else ok = false; }
   }
-  return { mem, ok };
+  return { mem, omo, ok };
+}
+// メモリの整理の頼み（0.16）：削るのではなく、済んだ出来事を思い出の棚へ移す。今の字数と目安を伝える
+function organizeAsk(len, lim){
+  return `（アプリからのお願い）メモリが長くなってきたので、整理してください。今は${len}字で、目安は${lim}字くらいです。\n`
+    + '削るのではなく、移す整理です。叶えた約束、行った場所、その日あったことなど、済んだ出来事は omoide_add で思い出の棚に移して、メモリからは外してください。移すときは、文を書き換えずにそのまま移してください（いくつかまとめて一度に書いていい）。\n'
+    + 'あり方・変化・これからの約束・家にあるものは、メモリに残してください。約束と変化は落とさないでください。重なりはまとめ、古くなったことは書き換えてください。目安に届かなくても、約束と変化を削ってまで縮めなくていいです。\n'
+    + '最後に memory_rewrite で、残すものだけのメモリ全体を書いてください。終わったら、ひとことだけ返事をしてください。';
+}
+// 取り消したあとに出す言葉（メモリだけ・思い出だけ・両方）
+function undoneText(ops){
+  const o = (ops || []).some(x => x.type === 'omoide'), m = (ops || []).some(x => x.type !== 'omoide');
+  return o && m ? 'メモリと思い出の棚を元に戻したよ' : o ? '思い出の棚を元に戻したよ' : 'メモリを元に戻したよ';
 }
 // 消える返事が書いたメモリは、聞かずにそのまま戻す
 async function revertRemoved(c, removed){
@@ -2488,7 +2553,7 @@ async function revertRemoved(c, removed){
     if (!m || m.role !== 'assistant' || !m.memOps || m.memUndone) continue;
     const p = persona(m.who || c.personaId);
     if (!p) continue;
-    p.memory = revertMemOps(p, m.memOps).mem; changed = true;
+    const r = revertMemOps(p, m.memOps); p.memory = r.mem; p.omoide = r.omo; changed = true;
   }
   if (changed) await savePersonas();
 }
@@ -2522,6 +2587,7 @@ function collectPD(){
   d.instructions = $('#pInst').value;
   d.think = $('#pThink').checked;
   d.memory = $('#pMem').value;
+  if ($('#pOmo')) d.omoide = $('#pOmo').value;
   const dcol = document.querySelector('input[name="dcol"]:checked');
   if (dcol) d.diaryColor = dcol.value;
   (d.knowledge || []).forEach((k, i) => { const el = $('#kdesc-' + i); if (el) k.desc = el.value.trim(); });
@@ -2536,16 +2602,6 @@ const changes = {
   cycleDay(t){ const v = Math.round(Number(t.value)); if (v >= 1 && v <= 28){ S.settings.cycleDay = v; saveSettings(); } },
   cutChars(t){ const v = Number(t.value); if (v >= 10000){ S.settings.cutChars = v; saveSettings(); } },
   cap(t){ const v = Number(t.value); if (v > 0){ S.settings.monthlyCap = v; saveSettings(); } },
-  chatModel(t){
-    const c = chat(S.view.id), p = c && persona(c.personaId);
-    if (!p) return;
-    p.model = t.value;
-    const pr = priceFor(t.value);
-    if (pr){ p.priceIn = pr[0]; p.priceOut = pr[1]; }
-    savePersonas();
-    toast(`${modelLabel(p.model)}にしたよ`);
-    render({ keepScroll: true });
-  },
   async attachFile(t){
     S.ui.att = S.ui.att || [];
     for (const f of t.files){
@@ -2757,6 +2813,7 @@ app.addEventListener('input', e => {
   if (t.id === 'input'){ S.ui.draft = t.value; autosize(t); }
   if (t.id === 'pInst'){ const c = $('#instCount'); if (c) c.textContent = t.value.length + '文字'; }
   if (t.id === 'pMem'){ const c = $('#memCount'); if (c) c.textContent = t.value.length + '文字'; }
+  if (t.id === 'pOmo'){ const c = $('#omoCount'); if (c) c.textContent = t.value.length + '文字'; }
   if (t.id === 'userPrefs'){ const c = $('#prefCount'); if (c) c.textContent = t.value.length + '文字'; }
   if (t.id === 'diaryNote' && S.ui.sheet) S.ui.sheet.note = t.value;
 });
