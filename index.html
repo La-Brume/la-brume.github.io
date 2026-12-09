@@ -189,6 +189,8 @@ textarea.t.small{min-height:120px}
 .kcard input.kdesc{width:100%;margin-top:4px;border:none;border-radius:10px;background:var(--bg);color:var(--text);padding:9px 12px;font:inherit;font-size:14px}
 .kcard.off{opacity:.85}
 .shelflog{font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.7}
+.errmem{font-size:12px;line-height:1.7;margin:8px 0 2px;color:var(--text);word-break:break-word}
+.errmem .act{display:block;margin:2px 0 0 -8px}
 .note.flags{display:flex;flex-wrap:wrap;gap:4px;margin-top:-10px;padding-left:0}
 .flag{min-height:32px;padding:0 8px;border:none;background:none;color:var(--muted);font-size:12px;border-radius:10px;text-decoration:underline dotted;text-underline-offset:3px}
 .flag.warn{color:var(--warn);background:rgba(230,194,126,.13);text-decoration:none;font-weight:600}
@@ -286,7 +288,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.16.1';
+const APP_VERSION = '0.16.4';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -571,6 +573,14 @@ function thinkBody(c, sh){
   const inner = showOrig ? `<div class="thinktext${isJa(m.think) ? '' : ' orig" lang="en'}">${esc(m.think)}</div>` : `<div class="thinktext">${esc(good)}</div>`;
   return (m.shelf ? `<div class="shelflog">${m.shelf.map(esc).join('<br>')}</div>` : '') + bar + inner;
 }
+// エラーの枠の「この返事のあいだに書いたもの」（長い文は短くして見せる）
+function errMemHtml(em){
+  const p = persona(em.who), name = p ? p.name : '';
+  if (em.undone) return `<div class="errmem">${esc(undoneText(em.ops))}</div>`;
+  const cut = t => t.length > 80 ? t.slice(0, 80) + '…' : t;
+  return `<div class="errmem">返事は残らなかったけど、そのあいだに${esc(name)}が書いたよ：<br>${em.ops.map(o => '・' + esc(cut(opLine(o)))).join('<br>')}
+    <button class="act" data-act="undoErrMem">取り消す</button></div>`;
+}
 // 送り直しの保険が効いたこと（m.fell）と、キャッシュが効かなかったこと（m.miss）の印（0.15.7）
 // キャッシュが5分に落ちたときはお金に効くので、ほかより目立つ色にする
 function withFlags(m, e){ if (e && e.fell && e.fell.length) m.fell = e.fell; if (e && e.miss) m.miss = e.miss; return m; }
@@ -692,7 +702,7 @@ function chatView(cid){
     <div class="title"><div class="tline"><h1>${esc(p.name)}</h1><span class="mini">No.${c.no}</span></div>${chatStat(c, msgs)}</div>
     <span class="mini ${isWarn() ? 'warn' : ''}">今回 ${money(monthUsed())}</span>
     <button class="iconbtn" data-act="chatMenu" aria-label="メニュー" aria-expanded="${S.ui.menu ? 'true' : 'false'}">${ICON.more}</button></div>
-    ${S.ui.menu ? `<div class="menu">${c.cutAt ? `<button class="n" data-act="jumpCut">切ったところを見る</button>` : ''}<button class="n" data-act="diaryOpen">日記を書いてもらう</button><button data-act="deleteChat" data-id="${c.id}">このチャットを消す</button></div>` : ''}
+    ${S.ui.menu ? `<div class="menu">${msgs.length ? `<button class="n" data-act="jumpTop">会話の最初へ</button>` : ''}${c.cutAt ? `<button class="n" data-act="jumpCut">切ったところを見る</button>` : ''}<button class="n" data-act="diaryOpen">日記を書いてもらう</button><button data-act="deleteChat" data-id="${c.id}">このチャットを消す</button></div>` : ''}
     <div class="msgs" id="msgs">`;
   if (!msgs.length && !streaming) h += `<div class="empty">${esc(p.name)}のお部屋。下から話しかけてね</div>`;
   msgs.forEach((m, i) => {
@@ -757,6 +767,7 @@ function chatView(cid){
   const err = S.ui.error;
   if (err && err.chatId === cid && !streaming){
     h += `<div class="err" role="alert">${esc(err.message)}${err.detail ? `<div class="detail">${esc(err.detail)}</div>` : ''}
+      ${err.mem ? errMemHtml(err.mem) : ''}
       ${err.retry ? `<button class="btn danger" data-act="retry">もう一度送る</button>` : ''}</div>`;
   }
   h += `<div id="spacer" style="flex-shrink:0;height:0"></div></div>`;
@@ -1010,6 +1021,13 @@ function jumpToCut(){
     const nb = $('#msgs'); if (nb) nb.scrollTop = top;
   }
   return true;
+}
+// 会話のいちばん最初へ飛ぶ（0.16.2）。戻るときは、切れ目と同じ「↓ いちばん下へ」
+function jumpToTop(){
+  const box = $('#msgs'); if (!box) return;
+  S.ui.userScrolled = true; // このあと自動で位置を合わせない
+  if (!S.ui.jumped){ S.ui.jumped = true; render({ keepScroll: true }); }
+  const nb = $('#msgs'); if (nb) nb.scrollTop = 0;
 }
 // 送ったメッセージを画面の上に置くための、下の余白の調整
 function layoutAnchor(scroll){
@@ -1329,6 +1347,17 @@ function touchHist(c, k){
   c.touched = (c.touched || []).filter(x => now - x.at < 2 * 3600000);
   c.touched.push({ at: now, k });
 }
+// メモリ・思い出に書いたことの一文（次のメッセージの頭の一行と、エラーの枠で使う）
+function opLine(o){
+  return o.type === 'add' ? `メモリに「${o.text}」と書き足した` : o.type === 'replace' ? `メモリの「${o.old}」を「${o.new}」に書きかえた` : o.type === 'omoide' ? `思い出の棚に「${o.text}」と書き足した` : 'メモリを整理した';
+}
+// 返事が残らなかった（エラー・止めた・空っぽ）のに、そのあいだにメモリや思い出に書いていたら、エラーの枠に出して取り消せるようにする（0.16.3）
+function errMem(p, ops){ return ops && ops.length ? { who: p.id, ops } : null; }
+// 止めた返事が残るときは、ふつうの返事と同じに印・取り消す・一行をつける（0.16.3）
+function withMem(c, p, m, e, before){
+  if (e && e.ops && e.ops.length){ m.memOps = e.ops; if (e.notes && e.notes.length) m.notes = e.notes; noteMemLog(c, p, m, e.ops, before); }
+  return m;
+}
 // 返事でメモリを書き足した・書きかえたら、その返事に一行を残して、本人が知っているメモリを進める（整理が入ったときは残さない＝入れかえる）
 // 思い出の棚に書き足したことも、同じ一行の並びに残す（思い出は system に入っていないので、本人が知っているメモリには関わらない）
 function noteMemLog(c, p, m, ops, before){
@@ -1336,8 +1365,8 @@ function noteMemLog(c, p, m, ops, before){
   const mops = ops.filter(o => o.type !== 'omoide'), oops = ops.filter(o => o.type === 'omoide');
   const memOk = mops.length > 0 && mops.every(o => o.type === 'add' || o.type === 'replace');
   const lines = [];
-  if (memOk) lines.push(...mops.map(o => o.type === 'add' ? `メモリに「${o.text}」と書き足した` : `メモリの「${o.old}」を「${o.new}」に書きかえた`));
-  lines.push(...oops.map(o => `思い出の棚に「${o.text}」と書き足した`));
+  if (memOk) lines.push(...mops.map(opLine));
+  lines.push(...oops.map(opLine));
   if (lines.length) m.memLog = lines;
   if (!memOk) return;
   const s = c.sysMem && c.sysMem[p.id];
@@ -1478,7 +1507,7 @@ async function converse(p, msgs, signal, onText, cutAt, c){
       r = await callClaude(p, apiMsgs, signal, t => onText(shown + sep + t), usage, o);
     } catch (e){
       addCost(p, usage);
-      e.partial = shown; e.notes = notes; e.fell = o.fell; e.miss = miss;
+      e.partial = shown; e.notes = notes; e.fell = o.fell; e.miss = miss; e.ops = ops;
       throw e;
     }
     addCost(p, usage);
@@ -1585,8 +1614,8 @@ async function runGroup(cid, skip){
     first = false;
     nextFrame(pump);
     let stop = false;
+    const before = mem.memory || '';
     try {
-      const before = mem.memory || '';
       const r = await converse(eff, groupView(msgs, mem), S.stream.ctrl.signal, t => { if (S.stream) S.stream.text = t; }, c.cutAt || 0, c);
       if (S.stream){
         S.stream.done = true;
@@ -1613,8 +1642,9 @@ async function runGroup(cid, skip){
       if (eff.memory !== mem.memory || eff.omoide !== mem.omoide){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; mem.omoide = eff.omoide; await savePersonas(); }
       if (e.name === 'AbortError'){
         const t = S.stream && S.stream.text;
-        if (t && t.trim()) msgs.push(withFlags({ role: 'assistant', who: mem.id, text: cleanGroupReply(t, mem, members), ts: Date.now(), stopped: true }, e));
-      } else S.ui.error = { chatId: cid, message: `${mem.name}：${e.message}`, detail: e.detail, retry: true };
+        if (t && t.trim()) msgs.push(withMem(c, mem, withFlags({ role: 'assistant', who: mem.id, text: cleanGroupReply(t, mem, members), ts: Date.now(), stopped: true }, e), e, before));
+        else if (e.ops && e.ops.length) S.ui.error = { chatId: cid, message: `${mem.name}：途中で止めたよ`, retry: true, mem: errMem(mem, e.ops) };
+      } else S.ui.error = { chatId: cid, message: `${mem.name}：${e.message}`, detail: e.detail, retry: true, mem: errMem(mem, e.ops) };
       stop = true;
     }
     S.stream = null;
@@ -1639,8 +1669,8 @@ async function runAssistant(cid){
   S.ui.userScrolled = false;
   render({ anchor: true });
   nextFrame(pump);
+  const before = p.memory || '';
   try {
-    const before = p.memory || '';
     const r = await converse(p, msgs, S.stream.ctrl.signal, t => { if (S.stream) S.stream.text = t; }, c.cutAt || 0, c);
     // 流しきるのを待つ（アプリが裏にいて画面が止まっていても、4秒で先に進む）
     if (S.stream){
@@ -1662,16 +1692,15 @@ async function runAssistant(cid){
       noteMemLog(c, p, m, r.ops, before);
       msgs.push(m);
     } else {
-      if (r.notes.length) toast(r.notes.join('・'));
-      S.ui.error = { chatId: cid, message: '返事が空っぽで返ってきたよ。もう一度送ってね', retry: true };
+      S.ui.error = { chatId: cid, message: '返事が空っぽで返ってきたよ。もう一度送ってね', retry: true, mem: errMem(p, r.ops) };
     }
   } catch (e){
-    if (e.notes && e.notes.length) toast(e.notes.join('・'));
     if (e.name === 'AbortError'){
       const t = S.stream && S.stream.text;
-      if (t && t.trim()) msgs.push(withFlags({ role: 'assistant', text: t, ts: Date.now(), stopped: true }, e));
+      if (t && t.trim()) msgs.push(withMem(c, p, withFlags({ role: 'assistant', text: t, ts: Date.now(), stopped: true }, e), e, before));
+      else if (e.ops && e.ops.length) S.ui.error = { chatId: cid, message: '途中で止めたよ', retry: true, mem: errMem(p, e.ops) };
     } else {
-      S.ui.error = { chatId: cid, message: e.message, detail: e.detail, retry: true };
+      S.ui.error = { chatId: cid, message: e.message, detail: e.detail, retry: true, mem: errMem(p, e.ops) };
     }
   } finally {
     S.stream = null;
@@ -1864,7 +1893,7 @@ async function makeDiary(cid, opts){
   const msgs = await getMsgs(cid);
   if (!S.settings.apiKey){ toast('設定でAPIキーを貼ってね'); return; }
   if (S.diaryRun){ toast('いま日記を書いてるところだよ'); return; }
-  if (S.stream && S.stream.chatId === cid){ toast('返事が終わってから頼んでね'); return; }
+  if ((S.stream && S.stream.chatId === cid) || S.running === cid){ toast('返事が終わってから頼んでね'); return; }
   const writer = isGroup(room) ? (persona(opts.who) || groupMembers(room)[0]) : room;
   if (!writer){ toast('書くひとがいないよ'); return; }
   const eff = diaryEff(room, writer);
@@ -2199,9 +2228,14 @@ const actions = {
     const input = $('#input');
     const text = input.value.trim();
     const atts = S.ui.att || [];
-    if ((!text && !atts.length) || S.stream) return;
+    if (!text && !atts.length) return;
+    // 返事を頼んでいるあいだは、次を始めない（0.16.3）。押してから返事を頼み始めるまでの隙に、もう一度押されても二重に送らないように。
+    // 3人のお部屋で、ひとりずつ話すあいだ（S.stream がいない一瞬）も同じ
+    if (S.stream || S.running){ if (S.running && !S.stream) toast('返事が終わるまで待ってね'); return; }
     const cid = S.view.id;
     if (S.diaryRun && S.diaryRun.chatId === cid){ toast('日記を書き終わるまで待ってね'); return; }
+    S.running = cid;
+    try {
     const msgs = await getMsgs(cid);
     if (S.ui.editIndex != null){
       const ec = chat(cid);
@@ -2217,33 +2251,49 @@ const actions = {
     S.ui.draft = ''; S.ui.att = []; S.ui.userActions = null; S.ui.jumped = false;
     chat(cid).updatedAt = Date.now();
     await saveMsgs(cid); await saveChats();
-    runAssistant(cid);
+    await runAssistant(cid);
+    } finally { S.running = null; }
   },
   stop(){ if (S.stream) S.stream.ctrl.abort(); },
   async retry(){
+    if (S.stream || S.running) return;
     const cid = S.view.id, c = chat(cid), p = persona(c.personaId);
-    const msgs = await getMsgs(cid);
-    if (isGroup(p)){
-      let lu = -1;
-      for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ lu = i; break; }
-      if (lu < 0){ S.ui.error = null; render(); return; }
-      runGroup(cid, new Set(msgs.slice(lu + 1).filter(m => m.who && !m.diary).map(m => m.who)));
-      return;
-    }
-    if (msgs.length && msgs[msgs.length - 1].role === 'user') runAssistant(cid);
-    else { S.ui.error = null; render(); }
+    S.running = cid;
+    try {
+      // 返事が残らなかったのに書いていた分（エラーの枠に出ていて、まだ取り消していないもの）は、先に戻してから送り直す（0.16.4）。
+      // 作り直すと同じ扱い。戻さないと、やり直しの返事で同じことをもう一度書いて、思い出に同じ文がふたつ入ることがあるため（思い出は本人から見えない）
+      const em = S.ui.error && S.ui.error.chatId === cid && S.ui.error.mem;
+      if (em && !em.undone){
+        const ep = persona(em.who);
+        if (ep){ const r = revertMemOps(ep, em.ops); ep.memory = r.mem; ep.omoide = r.omo; em.undone = true; await savePersonas(); toast(undoneText(em.ops)); }
+      }
+      const msgs = await getMsgs(cid);
+      if (isGroup(p)){
+        let lu = -1;
+        for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ lu = i; break; }
+        if (lu < 0){ S.ui.error = null; render(); return; }
+        await runGroup(cid, new Set(msgs.slice(lu + 1).filter(m => m.who && !m.diary).map(m => m.who)));
+        return;
+      }
+      if (msgs.length && msgs[msgs.length - 1].role === 'user') await runAssistant(cid);
+      else { S.ui.error = null; render(); }
+    } finally { S.running = null; }
   },
   async regen(){
+    if (S.stream || S.running) return;
     const cid = S.view.id;
-    const msgs = await getMsgs(cid);
-    if (msgs.length && msgs[msgs.length - 1].diary) return; // いちばん下が日記のときは作り直さない
-    if (S.diaryRun && S.diaryRun.chatId === cid) return;
-    const removed = [];
-    while (msgs.length && msgs[msgs.length - 1].role === 'assistant') removed.push(msgs.pop());
-    touchHist(chat(cid), '作り直した');
-    await revertRemoved(chat(cid), removed);
-    await saveMsgs(cid);
-    runAssistant(cid);
+    S.running = cid;
+    try {
+      const msgs = await getMsgs(cid);
+      if (msgs.length && msgs[msgs.length - 1].diary) return; // いちばん下が日記のときは作り直さない
+      if (S.diaryRun && S.diaryRun.chatId === cid) return;
+      const removed = [];
+      while (msgs.length && msgs[msgs.length - 1].role === 'assistant') removed.push(msgs.pop());
+      touchHist(chat(cid), '作り直した');
+      await revertRemoved(chat(cid), removed);
+      await saveMsgs(cid);
+      await runAssistant(cid);
+    } finally { S.running = null; }
   },
   tapMine(t){
     const i = Number(t.dataset.i);
@@ -2266,6 +2316,17 @@ const actions = {
     c.cutAt = c.cutOffer; c.cutOffer = null; c.cutSnooze = null;
     await saveChats(); toast('古いほうを切ったよ'); render({ keepScroll: true });
   },
+  async undoErrMem(){
+    const er = S.ui.error, em = er && er.mem;
+    if (!em || em.undone) return;
+    const p = persona(em.who);
+    if (!p) return;
+    const { mem, omo, ok } = revertMemOps(p, em.ops);
+    if (!ok && !confirm('そのあとにメモリや思い出の棚が変わっているので、全部は元に戻せないかも。戻せるところだけ戻す？')) return;
+    p.memory = mem; p.omoide = omo; em.undone = true;
+    await savePersonas();
+    toast(undoneText(em.ops)); render({ keepScroll: true });
+  },
   async undoMem(t){
     const cid = S.view.id, c = chat(cid);
     const m = S.msgs[cid][Number(t.dataset.i)];
@@ -2286,7 +2347,7 @@ const actions = {
   },
   async organizeMem(){
     const cid = S.view.id, c = chat(cid), p = persona(c.personaId);
-    if (S.stream || S.ui.organizing) return;
+    if (S.stream || S.running || S.ui.organizing) return;
     if (!S.settings.apiKey){ toast('設定でAPIキーを貼ってね'); return; }
     S.ui.organizing = true; S.ui.memDone = null; render({ keepScroll: true });
     const before = p.memory || '', omoBefore = (p.omoide || '').length, lim = Number(S.settings.memChars) || 4000;
@@ -2323,6 +2384,10 @@ const actions = {
   jumpCut(){
     if (S.ui.menu){ S.ui.menu = false; render({ keepScroll: true }); }
     if (!jumpToCut()) toast('切れ目が見つからなかったよ');
+  },
+  jumpTop(){
+    if (S.ui.menu){ S.ui.menu = false; render({ keepScroll: true }); }
+    jumpToTop();
   },
   toBottom(){
     S.ui.jumped = false;
@@ -2498,7 +2563,7 @@ const actions = {
 
 async function removeChat(id){
   const c = chat(id);
-  if (!c || (S.stream && S.stream.chatId === id)) return false;
+  if (!c || (S.stream && S.stream.chatId === id) || S.running === id) return false;
   if (!confirm(`No.${c.no} のチャットを消します。元には戻せません。`)) return false;
   S.chats = S.chats.filter(x => x.id !== c.id);
   delete S.msgs[c.id];
@@ -2516,8 +2581,24 @@ function revertMemOps(p, ops){
   let mem = p.memory || '', omo = p.omoide || '', ok = true;
   // 書き足しの逆：書き足した文と、そのすぐ前の改行ひとつだけを抜く。ほかの空行には触らない（0.16.1。前は全体の空行を消していた）
   // 書き足すときは「末尾の空白を取って、改行ひとつ、文」。空のときの最初の書き足しは前に改行がないので、すぐ後ろの改行ひとつを抜く
+  // 抜く場所は、その文が一行まるごと（前後が改行か端）になっているところを後ろから探す。ほかの行の一部は抜かない（0.16.3）
+  // まるごとのところがなければ、今までどおり、ただ入っている最後のところ
+  const lineAt = (t, x) => {
+    for (let at = t.lastIndexOf(x); at >= 0; at = at > 0 ? t.lastIndexOf(x, at - 1) : -1){
+      const end = at + x.length;
+      if ((at === 0 || t[at - 1] === '\n') && (end === t.length || t[end] === '\n')) return at;
+    }
+    return t.lastIndexOf(x);
+  };
+  // 書きかえを戻す場所は、書きかえたときの場所（at）。そこに新しい文がなければ、いちばん近くにある新しい文（0.16.3。前は最初に見つかったところを戻していた）
+  const nearAt = (t, x, at) => {
+    if (typeof at === 'number' && t.substr(at, x.length) === x) return at;
+    let best = -1;
+    for (let i = t.indexOf(x); i >= 0; i = t.indexOf(x, i + 1)) if (best < 0 || (typeof at === 'number' && Math.abs(i - at) < Math.abs(best - at))) best = i;
+    return best;
+  };
   const cut = (t, x) => {
-    const at = t.lastIndexOf(x);
+    const at = lineAt(t, x);
     if (at < 0) return null;
     const end = at + x.length;
     if (at > 0 && t[at - 1] === '\n') return t.slice(0, at - 1) + t.slice(end);
@@ -2529,7 +2610,7 @@ function revertMemOps(p, ops){
     else if (op.type === 'omoide'){ const r = cut(omo, op.text); if (r != null) omo = r; else ok = false; }
     // 空の文で外したときは、外した場所へ戻す（場所がわからない前の版の分は、いちばん前へ）
     else if (op.type === 'replace' && op.new === ''){ const at = typeof op.at === 'number' && op.at <= mem.length ? op.at : 0; mem = mem.slice(0, at) + op.old + mem.slice(at); }
-    else if (op.type === 'replace'){ if (mem.includes(op.new)) mem = mem.replace(op.new, op.old); else ok = false; }
+    else if (op.type === 'replace'){ const at = nearAt(mem, op.new, op.at); if (at >= 0) mem = mem.slice(0, at) + op.old + mem.slice(at + op.new.length); else ok = false; }
     else if (op.type === 'rewrite'){ if (mem === op.now) mem = op.prev; else ok = false; }
   }
   return { mem, omo, ok };
@@ -2652,7 +2733,13 @@ const changes = {
     let j;
     try { j = JSON.parse(await f.text()); } catch(e){ toast('ファイルが読めなかったよ'); return; }
     if (!j || j.app !== 'minna-no-oheya' || !j.data){ toast('このアプリのバックアップじゃないみたい'); return; }
-    if (!confirm('今のデータを全部、このバックアップの中身に置きかえます。いい？')) return;
+    // 中身の形も確かめる（お部屋とチャットが並び、会話が並びになっているか）。欠けていたら戻さない（0.16.3）
+    const d = j.data;
+    if (!Array.isArray(d.personas) || !Array.isArray(d.chats) || Object.keys(d).some(k => k.startsWith('msgs:') && !Array.isArray(d[k]))){
+      toast('このバックアップは中身が足りないみたい。戻さないでおくね'); return;
+    }
+    const when = j.savedAt && !isNaN(new Date(j.savedAt)) ? `・${jpDate(new Date(j.savedAt))}に保存` : '';
+    if (!confirm(`今のデータを全部、このバックアップの中身に置きかえます。\n（お部屋${d.personas.length}つ・チャット${d.chats.length}こ${when}）\nいい？`)) return;
     const key = S.settings.apiKey;
     const entries = Object.entries(j.data).map(([k, v]) => k === 'settings' ? [k, Object.assign({}, v, { apiKey: key })] : [k, v]);
     if (!entries.some(([k]) => k === 'settings')) entries.push(['settings', Object.assign({}, S.settings)]);
