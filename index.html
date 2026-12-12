@@ -109,6 +109,17 @@ button{font:inherit;color:inherit;cursor:pointer}
 .bubble.me{align-self:flex-end;background:var(--surface2);border-radius:18px 18px 6px 18px;border:none;text-align:left;color:var(--text)}
 .dim{opacity:.35}
 .acts{display:flex;gap:2px;margin-top:-8px}
+.bubble.bm{position:relative}
+.bubble.bm::after{content:'';position:absolute;top:-3px;right:16px;width:9px;height:15px;background:var(--accent);clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%)}
+.bubble.flash{box-shadow:0 0 0 2px var(--accent)}
+.act.icon.on{color:var(--accent)}
+.shcard{background:var(--surface);border-radius:16px;padding:14px 16px 8px;margin-bottom:12px}
+.shcard .shhead{font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6}
+.shcard .shhead b{color:var(--text);font-weight:600;font-size:14px;margin-right:8px}
+.shcard .shtext{font-size:14.5px;line-height:1.75;letter-spacing:.02em;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.shcard .shtext p{margin:0}
+.shcard .shtext p+p{margin-top:.9em}
+.shcard .shbtns{display:flex;justify-content:flex-end;gap:4px;margin:6px -8px 0}
 .acts.r{align-self:flex-end}
 .acts.l{align-self:flex-start}
 .act.icon{width:40px;padding:0;display:flex;align-items:center;justify-content:center}
@@ -288,7 +299,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.16.4';
+const APP_VERSION = '0.16.8';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -375,6 +386,8 @@ const ICON = {
   copy:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>',
   regen:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
   edit:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/></svg>',
+  bm:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5h10v17l-5-4-5 4z"/></svg>',
+  bmOn:'<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5h10v17l-5-4-5 4z"/></svg>',
   back:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
   chev:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B5AFA4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>',
   send:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>',
@@ -432,7 +445,13 @@ const DB = {
 const S = {
   settings: null, personas: [], chats: [], usage: {}, msgs: {},
   view: { name: 'home' }, ui: {}, stream: null,
+  drafts: {},    // 書きかけの文（チャットごと。保存するので、アプリを閉じても残る。0.16.6）
+  attDrafts: {}, // 書きかけの添付（チャットごと。アプリを開いているあいだだけ）
+  shiori: [],    // 栞（0.16.6）
+  errs: {},      // 返事のエラー（チャットごと）。画面を移っても残す（0.16.8。前は S.ui.error で、画面を移ると消えていた）
 };
+// 返事のエラーを出す・消す。e は { message, detail?, retry?, stopped?, mem? }。null で消す
+function setErr(cid, e){ if (e) S.errs[cid] = Object.assign({ chatId: cid }, e); else delete S.errs[cid]; }
 
 function newPersona(name, initial, model){
   const p = priceFor(model) || [10, 50];
@@ -445,6 +464,8 @@ async function load(){
   S.personas = (await DB.get('personas')) || [];
   S.chats = (await DB.get('chats')) || [];
   S.usage = (await DB.get('usage')) || {};
+  S.drafts = (await DB.get('drafts')) || {};
+  S.shiori = (await DB.get('shiori')) || [];
   if (!S.personas.length){
     S.personas = [newPersona('スズ', '硯', 'claude-opus-5')];
     await savePersonas();
@@ -455,6 +476,29 @@ const saveSettings = () => DB.set('settings', S.settings);
 const savePersonas = () => DB.set('personas', S.personas);
 const saveChats = () => DB.set('chats', S.chats);
 const saveUsage = () => DB.set('usage', S.usage);
+const saveShiori = () => DB.set('shiori', S.shiori);
+// 書きかけ：打つたびに少し待ってから保存する（書き直しの途中は、前の書きかけを残すので保存しない）
+let draftTimer = null;
+function keepDraft(){
+  const cid = S.view.name === 'chat' ? S.view.id : null;
+  if (!cid || S.ui.editIndex != null) return;
+  const v = S.ui.draft || '';
+  if (v) S.drafts[cid] = v; else delete S.drafts[cid];
+  if (S.ui.att && S.ui.att.length) S.attDrafts[cid] = S.ui.att; else delete S.attDrafts[cid];
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => DB.set('drafts', S.drafts), 600);
+}
+function flushDrafts(){ if (draftTimer){ clearTimeout(draftTimer); draftTimer = null; DB.set('drafts', S.drafts); } }
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushDrafts(); });
+// 画面を移るとき：画面の中のことは空にして、チャットなら、そのチャットの書きかけを戻す
+function freshUi(view){
+  S.ui = {};
+  if (view && view.name === 'chat'){
+    S.ui.draft = S.drafts[view.id] || '';
+    const a = S.attDrafts[view.id];
+    if (a && a.length) S.ui.att = a;
+  }
+}
 async function getMsgs(cid){
   if (!S.msgs[cid]) S.msgs[cid] = (await DB.get('msgs:' + cid)) || [];
   return S.msgs[cid];
@@ -469,7 +513,8 @@ const avatarHtml = (p, cls = '') => `<span class="avatar${cls ? ' ' + cls : ''}"
 
 /* ===== 画面の切り替え（スマホの戻るボタンにも対応） ===== */
 function go(view){
-  S.view = view; S.ui = {};
+  flushDrafts();
+  S.view = view; freshUi(view);
   history.pushState(view, '');
   render();
 }
@@ -481,8 +526,9 @@ window.addEventListener('popstate', async e => {
     const st = e.state;
     if (st && st.name === S.view.name && st.id === S.view.id) return;
   }
+  flushDrafts();
   S.view = e.state || { name: 'home' };
-  S.ui = {};
+  freshUi(S.view);
   if (S.view.name === 'chat') await getMsgs(S.view.id);
   render();
 });
@@ -617,6 +663,7 @@ function drawerHtml(){
   const cur = S.view.name === 'chat' ? (chat(S.view.id) || {}).personaId : (S.view.name === 'threads' ? S.view.id : null);
   return `<div class="scrim" data-act="closeDrawer"></div>
     <nav class="drawer" aria-label="メニュー"><div class="brand">La Brume Enchantée</div><div class="dbody">
+    <button class="drow" data-act="openShiori"><span class="grow">栞</span><span class="sub">${S.shiori.length ? S.shiori.length + 'こ' : ''}</span></button>
     <div class="dsec">みんな</div>
     ${S.personas.map(p => `<button class="drow" data-act="openPersona" data-id="${p.id}">${avatarHtml(p, 's')}<span class="grow">${esc(p.name)}</span></button>`).join('')}
     <div class="dsec">最近のチャット</div>
@@ -710,10 +757,10 @@ function chatView(cid){
     else if (c.cutOffer != null && i === c.cutOffer && !streaming) h += `<div class="cutline soft" id="cutmark">切るなら、ここより前（まだ送ってるよ）</div>`;
     const dim = ed != null && i >= ed ? ' dim' : '';
     if (m.role === 'user'){
-      h += `<button class="bubble me${dim}" data-act="tapMine" data-i="${i}" data-mi="${i}">${attHtml(m.att)}${fmt(m.text)}</button>`;
+      h += `<button class="bubble me${dim}${m.bm ? ' bm' : ''}" data-act="tapMine" data-i="${i}" data-mi="${i}">${attHtml(m.att)}${fmt(m.text)}</button>`;
       if (S.ui.userActions === i && !streaming){
         h += `<div class="acts r"><button class="act icon" data-act="editMsg" data-i="${i}" aria-label="書き直す">${ICON.edit}</button>
-          <button class="act icon" data-act="copy" data-i="${i}" aria-label="コピー">${ICON.copy}</button></div>`;
+          <button class="act icon" data-act="copy" data-i="${i}" aria-label="コピー">${ICON.copy}</button>${bmBtn(m, i)}</div>`;
       }
     } else {
       // 日記は吹き出しではなく、カードで出す（ひらく・保存・消す）
@@ -721,8 +768,10 @@ function chatView(cid){
       if (S.settings.showThink && (m.think || m.shelf)){
         h += `<button class="act thinkbtn" data-act="openThink" data-i="${i}">考えたこと ›</button>`;
       }
-      if (m.who && isGroup(p)){ const gc = memberColor(p, m.who); h += whoHtml(p, m.who) + `<div class="bubble ai${dim}" style="background:${gc.bg}">${fmt(m.text)}</div>`; }
-      else h += `<div class="bubble ai${dim}">${fmt(m.text)}</div>`;
+      // 返事を押すと、コピーと栞のボタンが出る（いちばん新しい返事は、いつも出ている。0.16.6）
+      const bcls = `bubble ai${dim}${m.bm ? ' bm' : ''}`, btap = `data-act="tapAi" data-i="${i}" data-mi="${i}"`;
+      if (m.who && isGroup(p)){ const gc = memberColor(p, m.who); h += whoHtml(p, m.who) + `<div class="${bcls}" ${btap} style="background:${gc.bg}">${fmt(m.text)}</div>`; }
+      else h += `<div class="${bcls}" ${btap}>${fmt(m.text)}</div>`;
       if (m.notes){
         if (m.memOps && !m.memUndone) h += `<div class="note">${esc(m.notes.join('・'))}<button class="act" data-act="undoMem" data-i="${i}" style="min-height:32px;margin-left:6px">取り消す</button></div>`;
         else h += `<div class="note">${m.memUndone ? undoneText(m.memOps) : esc(m.notes.join('・'))}</div>`;
@@ -731,7 +780,9 @@ function chatView(cid){
       if (m.stopped) h += `<div class="note">途中で止めたよ</div>`;
       if (i === msgs.length - 1 && !streaming && ed == null && !(S.diaryRun && S.diaryRun.chatId === cid)){
         h += `<div class="acts l"><button class="act icon" data-act="copy" data-i="${i}" aria-label="コピー">${ICON.copy}</button>
-          <button class="act icon" data-act="regen" aria-label="作り直す">${ICON.regen}</button></div>`;
+          <button class="act icon" data-act="regen" aria-label="作り直す">${ICON.regen}</button>${bmBtn(m, i)}</div>`;
+      } else if (S.ui.aiActions === i && !streaming){
+        h += `<div class="acts l"><button class="act icon" data-act="copy" data-i="${i}" aria-label="コピー">${ICON.copy}</button>${bmBtn(m, i)}</div>`;
       }
     }
   });
@@ -764,7 +815,7 @@ function chatView(cid){
     h += `<div class="err" role="alert">日記：${esc(de.message)}${de.detail ? `<div class="detail">${esc(de.detail)}</div>` : ''}
       <div class="btns"><button class="btn danger" data-act="retryDiary">もう一度</button><button class="btn ghost" data-act="closeDiaryErr">とじる</button></div></div>`;
   }
-  const err = S.ui.error;
+  const err = S.errs[cid];
   if (err && err.chatId === cid && !streaming){
     h += `<div class="err" role="alert">${esc(err.message)}${err.detail ? `<div class="detail">${esc(err.detail)}</div>` : ''}
       ${err.mem ? errMemHtml(err.mem) : ''}
@@ -967,6 +1018,7 @@ function render(opts = {}){
   else if (v.name === 'chat') html = chatView(v.id);
   else if (v.name === 'settings') html = settingsView();
   else if (v.name === 'persona') html = personaView(v.id);
+  else if (v.name === 'shiori') html = shioriView();
   else html = homeView();
   if (S.ui.sheet && v.name === 'chat') html += sheetHtml();
   if (S.ui.drawer) html += drawerHtml();
@@ -1020,6 +1072,38 @@ function jumpToCut(){
     render({ keepScroll: true });
     const nb = $('#msgs'); if (nb) nb.scrollTop = top;
   }
+  return true;
+}
+// ===== 栞（0.16.6） =====
+// 好きな言葉に栞をはさむ。はさんだ言葉は S.shiori に写しておくので、返事を作り直したり、チャットを消したりしても栞の一覧に残る。
+// 一覧はサイドバーの「栞」から。「会話で見る」で、その言葉のところへ飛ぶ
+const bmBtn = (m, i) => `<button class="act icon${m.bm ? ' on' : ''}" data-act="shiori" data-i="${i}" aria-label="${m.bm ? '栞をはずす' : '栞をはさむ'}" aria-pressed="${m.bm ? 'true' : 'false'}">${m.bm ? ICON.bmOn : ICON.bm}</button>`;
+function shioriView(){
+  let h = `<div class="top"><button class="iconbtn" data-act="back" aria-label="戻る">${ICON.back}</button>
+    <div class="title"><h1>栞</h1></div></div><div class="scroll"><div class="pad">`;
+  const list = [...S.shiori].sort((a, b) => b.at - a.at);
+  if (!list.length) h += `<div class="empty">まだ栞はないよ。会話の言葉を押すと、栞のボタンが出るよ</div>`;
+  for (const e of list){
+    const c = chat(e.cid), room = c && persona(c.personaId);
+    // お部屋の名前は、言った人と違うとき（みんなの部屋・アリサの言葉）だけ出す
+    const where = c ? `${room && room.name !== e.name ? esc(room.name) + '　' : ''}No.${c.no}` : '（消したチャット）';
+    h += `<div class="shcard"><div class="shhead"><b>${esc(e.name)}</b>${where}・${esc(jpDate(new Date(e.ts)))}</div>
+      <div class="shtext">${(e.text || '').trim() ? fmt(e.text) : esc(e.alt || '（写真）')}</div>
+      <div class="shbtns">${c ? `<button class="act" data-act="shioriGo" data-id="${e.id}">会話で見る</button>` : ''}<button class="act" data-act="shioriOff" data-id="${e.id}">はずす</button></div></div>`;
+  }
+  return h + `</div></div>`;
+}
+// 会話の中の i 番目の言葉へ飛ぶ（栞から）。戻るのは「↓ いちばん下へ」
+function jumpToMsg(i){
+  const box = $('#msgs'), el = box && box.querySelector(`[data-mi="${i}"]`);
+  if (!el) return false;
+  S.ui.userScrolled = true;
+  if (!S.ui.jumped){ S.ui.jumped = true; render({ keepScroll: true }); }
+  const nb = $('#msgs'), ne = nb && nb.querySelector(`[data-mi="${i}"]`);
+  if (!ne) return false;
+  nb.scrollTop = Math.max(0, ne.offsetTop - 60);
+  ne.classList.add('flash');
+  setTimeout(() => { const x = document.querySelector(`[data-mi="${i}"]`); if (x) x.classList.remove('flash'); }, 1600);
   return true;
 }
 // 会話のいちばん最初へ飛ぶ（0.16.2）。戻るときは、切れ目と同じ「↓ いちばん下へ」
@@ -1554,12 +1638,16 @@ function addCost(p, u){
 }
 
 // ===== 会話の切り落とし =====
-const chatChars = (msgs, from) => msgs.slice(from).reduce((n, m) => n + (m.text || '').length, 0);
+// 字数は、文とテキストの添付の中身を合わせて数える（テキストの添付は毎回まるごと送っているため。0.16.8）。見出し・「切る？」の声かけ・日記の見積もりはこの数
+const msgChars = m => (m.text || '').length + (m.att || []).reduce((n, a) => n + (a.kind === 'text' ? (a.text || '').length : 0), 0);
+const chatChars = (msgs, from) => msgs.slice(from).reduce((n, m) => n + msgChars(m), 0);
+// 聞かずに自動で切るかどうかだけは、会話の文だけで数える（長いファイルをひとつ添付しただけで、聞かずに切らないように。アリサが選んだ。0.16.8）
+const textChars = (msgs, from) => msgs.slice(from).reduce((n, m) => n + (m.text || '').length, 0);
 // 残す長さに近くて、場面の切れ目（日付が変わった・「おやすみ」のあと）になっている、アリサのメッセージの手前を探す
 function proposeCut(msgs, from, keep){
   const n = msgs.length;
   let acc = 0, target = -1;
-  for (let i = n - 1; i > from; i--){ acc += (msgs[i].text || '').length; if (acc >= keep){ target = i; break; } }
+  for (let i = n - 1; i > from; i--){ acc += msgChars(msgs[i]); if (acc >= keep){ target = i; break; } }
   if (target < 0) return null;
   const isUser = i => msgs[i] && msgs[i].role === 'user';
   const isBreak = i => isUser(i) && i > 0 && (
@@ -1587,22 +1675,22 @@ function checkCut(c, msgs){
   if (len <= lim || (c.cutSnooze && len <= c.cutSnooze)) return;
   const idx = proposeCut(msgs, from, lim / 2);
   if (idx == null) return;
-  if (len > lim * 1.6){ c.cutAt = idx; c.cutOffer = null; c.cutSnooze = null; toast('会話が長くなったので、古いほうを切ったよ'); }
+  if (textChars(msgs, from) > lim * 1.6){ c.cutAt = idx; c.cutOffer = null; c.cutSnooze = null; toast('会話が長くなったので、古いほうを切ったよ'); }
   else c.cutOffer = idx;
 }
 
 async function runGroup(cid, skip){
   const c = chat(cid), g = persona(c.personaId);
   const msgs = await getMsgs(cid);
-  if (!S.settings.apiKey){ S.ui.error = { chatId: cid, message: '設定でAPIキーを貼ってね', retry: true }; render(); return; }
+  if (!S.settings.apiKey){ setErr(cid, { message: '設定でAPIキーを貼ってね', retry: true }); render(); return; }
   const members = (g.members || []).map(persona).filter(x => x && !isGroup(x));
-  if (!members.length){ S.ui.error = { chatId: cid, message: 'この部屋にはまだ誰もいないよ。部屋の設定でメンバーを選んでね', retry: false }; render(); return; }
+  if (!members.length){ setErr(cid, { message: 'この部屋にはまだ誰もいないよ。部屋の設定でメンバーを選んでね', retry: false }); render(); return; }
   const lastUser = [...msgs].reverse().find(m => m.role === 'user');
   const fullOrder = groupOrder(c, members, lastUser ? lastUser.text : '');
   // 「もう一度」のときは、もう返事したひとを飛ばして、エラーになったひとから続ける
   const order = skip ? fullOrder.filter(m => !skip.has(m.id)) : fullOrder;
-  if (!order.length){ S.ui.error = null; render({ keepScroll: true }); return; }
-  S.ui.error = null;
+  if (!order.length){ setErr(cid, null); render({ keepScroll: true }); return; }
+  setErr(cid, null);
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ S.ui.anchor = i; break; }
   S.ui.userScrolled = false;
   let first = true;
@@ -1643,8 +1731,8 @@ async function runGroup(cid, skip){
       if (e.name === 'AbortError'){
         const t = S.stream && S.stream.text;
         if (t && t.trim()) msgs.push(withMem(c, mem, withFlags({ role: 'assistant', who: mem.id, text: cleanGroupReply(t, mem, members), ts: Date.now(), stopped: true }, e), e, before));
-        else if (e.ops && e.ops.length) S.ui.error = { chatId: cid, message: `${mem.name}：途中で止めたよ`, retry: true, mem: errMem(mem, e.ops) };
-      } else S.ui.error = { chatId: cid, message: `${mem.name}：${e.message}`, detail: e.detail, retry: true, mem: errMem(mem, e.ops) };
+        else if (e.ops && e.ops.length) setErr(cid, { message: `${mem.name}：途中で止めたよ`, retry: true, stopped: true, mem: errMem(mem, e.ops) });
+      } else setErr(cid, { message: `${mem.name}：${e.message}`, detail: e.detail, retry: true, mem: errMem(mem, e.ops) });
       stop = true;
     }
     S.stream = null;
@@ -1662,9 +1750,9 @@ async function runAssistant(cid){
   const c = chat(cid), p = persona(c.personaId);
   if (isGroup(p)) return runGroup(cid);
   const msgs = await getMsgs(cid);
-  if (!S.settings.apiKey){ S.ui.error = { chatId: cid, message: '設定でAPIキーを貼ってね', retry: true }; render(); return; }
+  if (!S.settings.apiKey){ setErr(cid, { message: '設定でAPIキーを貼ってね', retry: true }); render(); return; }
   S.stream = { chatId: cid, text: '', shown: 0, done: false, ctrl: new AbortController() };
-  S.ui.error = null;
+  setErr(cid, null);
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ S.ui.anchor = i; break; }
   S.ui.userScrolled = false;
   render({ anchor: true });
@@ -1692,15 +1780,15 @@ async function runAssistant(cid){
       noteMemLog(c, p, m, r.ops, before);
       msgs.push(m);
     } else {
-      S.ui.error = { chatId: cid, message: '返事が空っぽで返ってきたよ。もう一度送ってね', retry: true, mem: errMem(p, r.ops) };
+      setErr(cid, { message: '返事が空っぽで返ってきたよ。もう一度送ってね', retry: true, mem: errMem(p, r.ops) });
     }
   } catch (e){
     if (e.name === 'AbortError'){
       const t = S.stream && S.stream.text;
       if (t && t.trim()) msgs.push(withMem(c, p, withFlags({ role: 'assistant', text: t, ts: Date.now(), stopped: true }, e), e, before));
-      else if (e.ops && e.ops.length) S.ui.error = { chatId: cid, message: '途中で止めたよ', retry: true, mem: errMem(p, e.ops) };
+      else if (e.ops && e.ops.length) setErr(cid, { message: '途中で止めたよ', retry: true, stopped: true, mem: errMem(p, e.ops) });
     } else {
-      S.ui.error = { chatId: cid, message: e.message, detail: e.detail, retry: true, mem: errMem(p, e.ops) };
+      setErr(cid, { message: e.message, detail: e.detail, retry: true, mem: errMem(p, e.ops) });
     }
   } finally {
     S.stream = null;
@@ -1744,7 +1832,7 @@ function diaryDays(msgs){
     if (m.diary) return;
     const k = dayOf(m), o = map.get(k) || { day: k, photos: 0, chars: 0 };
     o.photos += (m.att || []).filter(a => a.kind === 'image').length;
-    o.chars += (m.text || '').length;
+    o.chars += msgChars(m);
     map.set(k, o);
   });
   return [...map.values()].sort((a, b) => a.day < b.day ? 1 : -1);
@@ -1753,7 +1841,7 @@ function diaryDays(msgs){
 function diaryEstimate(eff, msgs, days){
   const set = new Set(days);
   let chars = 0, photos = 0;
-  msgs.forEach(m => { if (m.diary || !set.has(dayOf(m))) return; chars += (m.text || '').length; photos += (m.att || []).filter(a => a.kind === 'image').length; });
+  msgs.forEach(m => { if (m.diary || !set.has(dayOf(m))) return; chars += msgChars(m); photos += (m.att || []).filter(a => a.kind === 'image').length; });
   const sys = buildSystem(eff, { type: 'ephemeral' }).reduce((n, b) => n + b.text.length, 0);
   const inTok = chars + sys + photos * 450 + 1500, outTok = 16000;
   return { chars, photos, cost: inTok * (Number(eff.priceIn) || 10) / 1e6 + outTok * (Number(eff.priceOut) || 50) / 1e6 };
@@ -2192,6 +2280,16 @@ function openImgView(src){
   document.body.appendChild(v);
   history.pushState(Object.assign({}, S.view, { iv: 1 }), '');
 }
+// 今のデータをバックアップのファイルにして保存する（APIキーは入れない）。tail はファイル名の後ろにつける言葉
+async function saveBackup(tail, msg){
+  const keys = await DB.keys();
+  const data = {};
+  for (const k of keys) data[k] = await DB.get(k);
+  if (data.settings){ data.settings = Object.assign({}, data.settings); delete data.settings.apiKey; }
+  const out = { app: 'minna-no-oheya', format: BACKUP_FORMAT, version: APP_VERSION, savedAt: new Date().toISOString(), data };
+  const d = new Date();
+  downloadBlob(new Blob([JSON.stringify(out)], { type: 'application/json' }), `minna-backup-${String(d.getFullYear()).slice(2)}${pad2(d.getMonth()+1)}${pad2(d.getDate())}${tail}.json`, msg);
+}
 function downloadBlob(blob, name, msg){
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2248,7 +2346,8 @@ const actions = {
     const um = { role: 'user', text, ts: Date.now() };
     if (atts.length) um.att = atts.map(attForSend);
     msgs.push(um);
-    S.ui.draft = ''; S.ui.att = []; S.ui.userActions = null; S.ui.jumped = false;
+    S.ui.draft = ''; S.ui.att = []; S.ui.userActions = null; S.ui.aiActions = null; S.ui.jumped = false;
+    delete S.drafts[cid]; delete S.attDrafts[cid]; clearTimeout(draftTimer); draftTimer = null; DB.set('drafts', S.drafts);
     chat(cid).updatedAt = Date.now();
     await saveMsgs(cid); await saveChats();
     await runAssistant(cid);
@@ -2258,11 +2357,13 @@ const actions = {
   async retry(){
     if (S.stream || S.running) return;
     const cid = S.view.id, c = chat(cid), p = persona(c.personaId);
+    // 日記を書いているあいだは、送る・作り直すと同じに始めない（0.16.5）
+    if (S.diaryRun && S.diaryRun.chatId === cid){ toast('日記を書き終わるまで待ってね'); return; }
     S.running = cid;
     try {
       // 返事が残らなかったのに書いていた分（エラーの枠に出ていて、まだ取り消していないもの）は、先に戻してから送り直す（0.16.4）。
       // 作り直すと同じ扱い。戻さないと、やり直しの返事で同じことをもう一度書いて、思い出に同じ文がふたつ入ることがあるため（思い出は本人から見えない）
-      const em = S.ui.error && S.ui.error.chatId === cid && S.ui.error.mem;
+      const em = S.errs[cid] && S.errs[cid].mem;
       if (em && !em.undone){
         const ep = persona(em.who);
         if (ep){ const r = revertMemOps(ep, em.ops); ep.memory = r.mem; ep.omoide = r.omo; em.undone = true; await savePersonas(); toast(undoneText(em.ops)); }
@@ -2271,12 +2372,12 @@ const actions = {
       if (isGroup(p)){
         let lu = -1;
         for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ lu = i; break; }
-        if (lu < 0){ S.ui.error = null; render(); return; }
+        if (lu < 0){ setErr(cid, null); render(); return; }
         await runGroup(cid, new Set(msgs.slice(lu + 1).filter(m => m.who && !m.diary).map(m => m.who)));
         return;
       }
       if (msgs.length && msgs[msgs.length - 1].role === 'user') await runAssistant(cid);
-      else { S.ui.error = null; render(); }
+      else { setErr(cid, null); render(); }
     } finally { S.running = null; }
   },
   async regen(){
@@ -2292,12 +2393,67 @@ const actions = {
       touchHist(chat(cid), '作り直した');
       await revertRemoved(chat(cid), removed);
       await saveMsgs(cid);
+      const n = msgs.length;
       await runAssistant(cid);
+      // 作り直しがエラーで終わって、新しい返事がひとつもできなかったら、元の返事を戻す（0.16.6）。
+      // その返事がメモリや思い出に書いていた分も、もう一度書く。アリサが自分で止めたときは今までどおり
+      const er = S.errs[cid];
+      if (removed.length && er && !er.stopped && msgs.length === n){
+        if (er.mem && !er.mem.undone){ const ep = persona(er.mem.who); if (ep){ const r = revertMemOps(ep, er.mem.ops); ep.memory = r.mem; ep.omoide = r.omo; } }
+        const back = removed.slice().reverse();
+        await redoRemoved(chat(cid), back);
+        msgs.push(...back);
+        await savePersonas(); await saveMsgs(cid);
+        setErr(cid, { message: `作り直せなかったから、元の返事を戻したよ（${er.message}）`, detail: er.detail });
+        render({ keepScroll: true });
+      }
     } finally { S.running = null; }
+  },
+  tapAi(t){
+    const i = Number(t.dataset.i), msgs = S.msgs[S.view.id] || [];
+    if (i === msgs.length - 1) return; // いちばん新しい返事は、ボタンがいつも出ている
+    S.ui.aiActions = S.ui.aiActions === i ? null : i; S.ui.userActions = null;
+    render({ keepScroll: true });
+  },
+  async shiori(t){
+    const cid = S.view.id, c = chat(cid), msgs = S.msgs[cid] || [], i = Number(t.dataset.i), m = msgs[i];
+    if (!m) return;
+    if (m.bm){
+      delete m.bm;
+      S.shiori = S.shiori.filter(e => !(e.cid === cid && e.ts === m.ts));
+      toast('栞をはずしたよ');
+    } else {
+      m.bm = Date.now();
+      const sp = m.role === 'user' ? null : persona(m.who || c.personaId);
+      // 文のないメッセージ（写真だけなど）は、切れ目の案内と同じに「（写真）」と出す（0.16.7。alt）
+      S.shiori.push({ id: uid(), cid, ts: m.ts, at: m.bm, role: m.role, who: m.role === 'user' ? null : (sp ? sp.id : null), name: m.role === 'user' ? 'アリサ' : (sp ? sp.name : ''), text: m.text || '', alt: (m.text || '').trim() ? undefined : cutSnippet(m) });
+      toast('栞をはさんだよ');
+    }
+    S.ui.userActions = null; S.ui.aiActions = null;
+    await saveMsgs(cid); await saveShiori();
+    render({ keepScroll: true });
+  },
+  openShiori(){ S.ui.drawer = false; go({ name: 'shiori' }); },
+  async shioriGo(t){
+    const e = S.shiori.find(x => x.id === t.dataset.id);
+    if (!e || !chat(e.cid)) return;
+    const msgs = await getMsgs(e.cid);
+    const i = msgs.findIndex(m => m.ts === e.ts);
+    go({ name: 'chat', id: e.cid });
+    if (i < 0){ toast('その言葉は、会話の中にはもうないみたい（作り直したか、消したのかも）'); return; }
+    jumpToMsg(i);
+  },
+  async shioriOff(t){
+    const e = S.shiori.find(x => x.id === t.dataset.id);
+    if (!e) return;
+    S.shiori = S.shiori.filter(x => x.id !== e.id);
+    await saveShiori();
+    if (chat(e.cid)){ const msgs = await getMsgs(e.cid), m = msgs.find(x => x.ts === e.ts); if (m && m.bm){ delete m.bm; await saveMsgs(e.cid); } }
+    toast('栞をはずしたよ'); render();
   },
   tapMine(t){
     const i = Number(t.dataset.i);
-    S.ui.userActions = S.ui.userActions === i ? null : i;
+    S.ui.userActions = S.ui.userActions === i ? null : i; S.ui.aiActions = null;
     render({ keepScroll: true });
   },
   editMsg(t){
@@ -2309,7 +2465,7 @@ const actions = {
     S.ui.att = (S.msgs[S.view.id][i].att || []).slice();
     render({ keepScroll: true, focus: true });
   },
-  cancelEdit(){ S.ui.editIndex = null; S.ui.draft = ''; S.ui.att = []; render({ keepScroll: true }); },
+  cancelEdit(){ S.ui.editIndex = null; S.ui.draft = S.drafts[S.view.id] || ''; S.ui.att = S.attDrafts[S.view.id] || []; render({ keepScroll: true }); },
   attach(){ $('#attachFile').click(); },
   async cutNow(){
     const c = chat(S.view.id);
@@ -2317,7 +2473,7 @@ const actions = {
     await saveChats(); toast('古いほうを切ったよ'); render({ keepScroll: true });
   },
   async undoErrMem(){
-    const er = S.ui.error, em = er && er.mem;
+    const er = S.errs[S.view.id], em = er && er.mem;
     if (!em || em.undone) return;
     const p = persona(em.who);
     if (!p) return;
@@ -2436,13 +2592,13 @@ const actions = {
     toast('今回の金額を0にもどしたよ'); render({ keepScroll: true });
   },
   viewImg(t){ openImgView(t.getAttribute('src')); },
-  rmAtt(t){ (S.ui.att || []).splice(Number(t.dataset.i), 1); render({ keepScroll: true }); },
+  rmAtt(t){ (S.ui.att || []).splice(Number(t.dataset.i), 1); keepDraft(); render({ keepScroll: true }); },
   toggleSharp(t){ const a = (S.ui.att || [])[Number(t.dataset.i)]; if (a){ a.sharp = !a.sharp; render({ keepScroll: true }); } },
   async copy(t){
     const m = S.msgs[S.view.id][Number(t.dataset.i)];
     try { await navigator.clipboard.writeText(m.text); toast('コピーしたよ'); }
     catch(e){ toast('コピーできなかったよ'); }
-    S.ui.userActions = null;
+    S.ui.userActions = null; S.ui.aiActions = null;
     render({ keepScroll: true });
   },
   toggleKey(){ S.ui.showKey = !S.ui.showKey; render(); },
@@ -2487,7 +2643,8 @@ const actions = {
     const d = S.ui.pd;
     if (!confirm(`${d.name}のお部屋を消します。チャットも全部消えます。`)) return;
     if (!confirm('本当に消していい？元には戻せません。')) return;
-    for (const c of S.chats.filter(c => c.personaId === d.id)){ delete S.msgs[c.id]; await DB.del('msgs:' + c.id); }
+    for (const c of S.chats.filter(c => c.personaId === d.id)){ delete S.msgs[c.id]; await DB.del('msgs:' + c.id); delete S.drafts[c.id]; delete S.attDrafts[c.id]; delete S.errs[c.id]; }
+    await DB.set('drafts', S.drafts); // 書きかけも一緒に消す（0.16.7）
     S.chats = S.chats.filter(c => c.personaId !== d.id);
     S.personas = S.personas.filter(p => p.id !== d.id);
     await saveChats(); await savePersonas();
@@ -2495,15 +2652,7 @@ const actions = {
     history.replaceState(S.view, '');
     render();
   },
-  async backup(){
-    const keys = await DB.keys();
-    const data = {};
-    for (const k of keys) data[k] = await DB.get(k);
-    if (data.settings){ data.settings = Object.assign({}, data.settings); delete data.settings.apiKey; }
-    const out = { app: 'minna-no-oheya', format: BACKUP_FORMAT, version: APP_VERSION, savedAt: new Date().toISOString(), data };
-    const d = new Date();
-    downloadBlob(new Blob([JSON.stringify(out)], { type: 'application/json' }), `minna-backup-${String(d.getFullYear()).slice(2)}${pad2(d.getMonth()+1)}${pad2(d.getDate())}.json`, 'バックアップを保存したよ');
-  },
+  async backup(){ await saveBackup('', 'バックアップを保存したよ'); },
   // ===== 思い出の日記 =====
   diaryOpen(){
     const cid = S.view.id, c = chat(cid), room = persona(c.personaId);
@@ -2565,6 +2714,7 @@ async function removeChat(id){
   const c = chat(id);
   if (!c || (S.stream && S.stream.chatId === id) || S.running === id) return false;
   if (!confirm(`No.${c.no} のチャットを消します。元には戻せません。`)) return false;
+  delete S.drafts[id]; delete S.attDrafts[id]; DB.set('drafts', S.drafts); delete S.errs[id];
   S.chats = S.chats.filter(x => x.id !== c.id);
   delete S.msgs[c.id];
   // 番号を詰める：残ったチャットを古い順に1から振り直す
@@ -2582,13 +2732,14 @@ function revertMemOps(p, ops){
   // 書き足しの逆：書き足した文と、そのすぐ前の改行ひとつだけを抜く。ほかの空行には触らない（0.16.1。前は全体の空行を消していた）
   // 書き足すときは「末尾の空白を取って、改行ひとつ、文」。空のときの最初の書き足しは前に改行がないので、すぐ後ろの改行ひとつを抜く
   // 抜く場所は、その文が一行まるごと（前後が改行か端）になっているところを後ろから探す。ほかの行の一部は抜かない（0.16.3）
-  // まるごとのところがなければ、今までどおり、ただ入っている最後のところ
+  // まるごとのところがなければ抜かない（そのあとに書きかえられている。「全部は戻せないかも」に回す。0.16.6。
+  // 0.16.3〜0.16.5 は、ただ入っているところを抜いていたので、「紅茶」→「紅茶が好き」のあとに「紅茶」を戻すと「が好き」が残っていた）
   const lineAt = (t, x) => {
     for (let at = t.lastIndexOf(x); at >= 0; at = at > 0 ? t.lastIndexOf(x, at - 1) : -1){
       const end = at + x.length;
       if ((at === 0 || t[at - 1] === '\n') && (end === t.length || t[end] === '\n')) return at;
     }
-    return t.lastIndexOf(x);
+    return -1;
   };
   // 書きかえを戻す場所は、書きかえたときの場所（at）。そこに新しい文がなければ、いちばん近くにある新しい文（0.16.3。前は最初に見つかったところを戻していた）
   const nearAt = (t, x, at) => {
@@ -2628,6 +2779,31 @@ function undoneText(ops){
   return o && m ? 'メモリと思い出の棚を元に戻したよ' : o ? '思い出の棚を元に戻したよ' : 'メモリを元に戻したよ';
 }
 // 消える返事が書いたメモリは、聞かずにそのまま戻す
+// 消した返事がメモリや思い出に書いていた分を、もう一度書く（作り直しがエラーで失敗して、元の返事を戻すとき。0.16.6）
+function redoMemOps(p, ops){
+  let mem = p.memory || '', omo = p.omoide || '', ok = true;
+  const add = (t, x) => (t.trim() ? t.replace(/\s+$/, '') + '\n' : '') + x;
+  for (const op of ops){
+    if (op.type === 'add') mem = add(mem, op.text);
+    else if (op.type === 'omoide') omo = add(omo, op.text);
+    else if (op.type === 'replace'){
+      const at = typeof op.at === 'number' && mem.substr(op.at, op.old.length) === op.old ? op.at : mem.indexOf(op.old);
+      if (at >= 0) mem = mem.slice(0, at) + op.new + mem.slice(at + op.old.length); else ok = false;
+    }
+    else if (op.type === 'rewrite'){ if (mem === op.prev) mem = op.now; else ok = false; }
+  }
+  return { mem, omo, ok };
+}
+async function redoRemoved(c, back){
+  let changed = false;
+  for (const m of back){
+    if (!m || m.role !== 'assistant' || !m.memOps || m.memUndone) continue;
+    const p = persona(m.who || c.personaId);
+    if (!p) continue;
+    const r = redoMemOps(p, m.memOps); p.memory = r.mem; p.omoide = r.omo; changed = true;
+  }
+  if (changed) await savePersonas();
+}
 async function revertRemoved(c, removed){
   let changed = false;
   for (const m of [...removed].reverse()){
@@ -2699,6 +2875,7 @@ const changes = {
       } catch(e){ toast(`${f.name} が読めなかったよ`); }
     }
     t.value = '';
+    keepDraft();
     render({ keepScroll: true });
   },
   modelSel(t){
@@ -2733,25 +2910,34 @@ const changes = {
     let j;
     try { j = JSON.parse(await f.text()); } catch(e){ toast('ファイルが読めなかったよ'); return; }
     if (!j || j.app !== 'minna-no-oheya' || !j.data){ toast('このアプリのバックアップじゃないみたい'); return; }
-    // 中身の形も確かめる（お部屋とチャットが並び、会話が並びになっているか）。欠けていたら戻さない（0.16.3）
+    // 中身の形も確かめる（0.16.3）。お部屋・チャットの欄がないのは、まだ作る前のバックアップなので空として扱う（0.16.6）。
+    // 欄はあるのに並びになっていないときだけ、戻さない
     const d = j.data;
-    if (!Array.isArray(d.personas) || !Array.isArray(d.chats) || Object.keys(d).some(k => k.startsWith('msgs:') && !Array.isArray(d[k]))){
-      toast('このバックアップは中身が足りないみたい。戻さないでおくね'); return;
+    if ((d.personas != null && !Array.isArray(d.personas)) || (d.chats != null && !Array.isArray(d.chats)) || Object.keys(d).some(k => k.startsWith('msgs:') && !Array.isArray(d[k]))){
+      toast('このバックアップは中身がこわれているみたい。戻さないでおくね'); return;
     }
+    const personas = d.personas || [], chats = d.chats || [];
+    // チャットごとに会話が入っているか（0.16.6）。入っていないチャットがあれば、確認ではっきり知らせる
+    const noMsgs = chats.filter(c => !Array.isArray(d['msgs:' + c.id])).length;
+    const nMsg = chats.reduce((n, c) => n + (Array.isArray(d['msgs:' + c.id]) ? d['msgs:' + c.id].length : 0), 0);
     const when = j.savedAt && !isNaN(new Date(j.savedAt)) ? `・${jpDate(new Date(j.savedAt))}に保存` : '';
-    if (!confirm(`今のデータを全部、このバックアップの中身に置きかえます。\n（お部屋${d.personas.length}つ・チャット${d.chats.length}こ${when}）\nいい？`)) return;
+    if (!confirm(`今のデータを全部、このバックアップの中身に置きかえます。\n（お部屋${personas.length}つ・チャット${chats.length}こ・メッセージ${nMsg}こ${when}）`
+      + (noMsgs ? `\n\n※会話が入っていないチャットが${noMsgs}こあるよ。戻すと、そのチャットの会話は空になる。` : '')
+      + `\n\n戻す前に、今のデータをバックアップとして保存しておくね。\nいい？`)) return;
+    // 戻す前に、今のデータを自動で保存する（どんなまちがいで戻しても、前の状態に戻れるように。0.16.6）
+    try { await saveBackup('-before-restore'); } catch(e){ if (!confirm('今のデータを保存できなかったよ。それでも戻す？')) return; }
     const key = S.settings.apiKey;
     const entries = Object.entries(j.data).map(([k, v]) => k === 'settings' ? [k, Object.assign({}, v, { apiKey: key })] : [k, v]);
     if (!entries.some(([k]) => k === 'settings')) entries.push(['settings', Object.assign({}, S.settings)]);
     try { await DB.replaceAll(entries); }
     catch(e){ toast('戻せなかったよ。今のデータはそのまま残ってる'); return; }
-    S.msgs = {}; S._dcache = null;
+    S.msgs = {}; S._dcache = null; S.errs = {}; S.attDrafts = {};
     await load();
     S.settings.apiKey = key; await saveSettings();
     S.view = { name: 'home' }; S.ui = {};
     history.replaceState(S.view, '');
     render();
-    toast('バックアップから戻したよ');
+    toast('バックアップから戻したよ（戻す前のデータは「…-before-restore」で保存してあるよ）');
   },
 };
 
@@ -2897,7 +3083,7 @@ app.addEventListener('change', e => {
 });
 app.addEventListener('input', e => {
   const t = e.target;
-  if (t.id === 'input'){ S.ui.draft = t.value; autosize(t); }
+  if (t.id === 'input'){ S.ui.draft = t.value; autosize(t); keepDraft(); }
   if (t.id === 'pInst'){ const c = $('#instCount'); if (c) c.textContent = t.value.length + '文字'; }
   if (t.id === 'pMem'){ const c = $('#memCount'); if (c) c.textContent = t.value.length + '文字'; }
   if (t.id === 'pOmo'){ const c = $('#omoCount'); if (c) c.textContent = t.value.length + '文字'; }
