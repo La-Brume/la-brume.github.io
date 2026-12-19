@@ -299,7 +299,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.16.8';
+const APP_VERSION = '0.16.9';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -931,6 +931,7 @@ function personaView(id){
     const src = id === 'new' ? newPersona('', '', 'claude-opus-5') : (id === 'newgroup' ? newGroup() : persona(id));
     if (!src) return homeView();
     S.ui.pd = JSON.parse(JSON.stringify(src));
+    S.ui.pdBase = JSON.parse(JSON.stringify(src)); // 開いたときの写し（保存のとき、アリサが触った欄を見分ける。0.16.9）
   }
   const d = S.ui.pd;
   if (isGroup(d)) return groupFormHtml(d, id === 'newgroup');
@@ -1679,17 +1680,29 @@ function checkCut(c, msgs){
   else c.cutOffer = idx;
 }
 
+// 返事のあとで描き直すのは、その返事のチャットを見ているときだけ（0.16.9。日記・整理と同じ）。
+// ほかの画面（設定・お部屋の設定・別のチャット）を描き直すと、打ちかけの字が消えたり、いちばん上へ飛んだりしていたため
+const viewing = cid => S.view.name === 'chat' && S.view.id === cid;
+function renderIf(cid, o){ if (viewing(cid)) render(o); }
+// みんなの部屋：そのひとの番で書いた分を、そのひと（mem）に返す。番のあいだにアリサがお部屋の設定でメモリや思い出を直していたら、
+// 写し（eff）で上書きせず、書いた分だけを今の中身に足す（0.16.9。前は写しで上書きして、アリサの直しが消えていた）
+function syncBack(mem, eff, ops, before, omoBefore){
+  if ((mem.memory || '') === before && (mem.omoide || '') === omoBefore){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; mem.omoide = eff.omoide; return; }
+  const r = redoMemOps(mem, ops || []);
+  mem.memory = r.mem; mem.omoide = r.omo;
+  if ((ops || []).some(o => o.type === 'rewrite')) mem.memoryPrev = eff.memoryPrev;
+}
 async function runGroup(cid, skip){
   const c = chat(cid), g = persona(c.personaId);
   const msgs = await getMsgs(cid);
-  if (!S.settings.apiKey){ setErr(cid, { message: '設定でAPIキーを貼ってね', retry: true }); render(); return; }
+  if (!S.settings.apiKey){ setErr(cid, { message: '設定でAPIキーを貼ってね', retry: true }); renderIf(cid); return; }
   const members = (g.members || []).map(persona).filter(x => x && !isGroup(x));
-  if (!members.length){ setErr(cid, { message: 'この部屋にはまだ誰もいないよ。部屋の設定でメンバーを選んでね', retry: false }); render(); return; }
+  if (!members.length){ setErr(cid, { message: 'この部屋にはまだ誰もいないよ。部屋の設定でメンバーを選んでね', retry: false }); renderIf(cid); return; }
   const lastUser = [...msgs].reverse().find(m => m.role === 'user');
   const fullOrder = groupOrder(c, members, lastUser ? lastUser.text : '');
   // 「もう一度」のときは、もう返事したひとを飛ばして、エラーになったひとから続ける
   const order = skip ? fullOrder.filter(m => !skip.has(m.id)) : fullOrder;
-  if (!order.length){ setErr(cid, null); render({ keepScroll: true }); return; }
+  if (!order.length){ setErr(cid, null); renderIf(cid, { keepScroll: true }); return; }
   setErr(cid, null);
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ S.ui.anchor = i; break; }
   S.ui.userScrolled = false;
@@ -1698,11 +1711,12 @@ async function runGroup(cid, skip){
     // 部屋のモデルで、そのひと自身のカスタム指示・ナレッジ・メモリを使って話す
     const eff = Object.assign({}, mem, { model: g.model, priceIn: g.priceIn, priceOut: g.priceOut, think: g.think !== false, _scene: sceneText(g, members, mem) });
     S.stream = { chatId: cid, who: mem.id, text: '', shown: 0, done: false, ctrl: new AbortController() };
-    render(first || !S.ui.userScrolled ? { anchor: true } : { keepScroll: true });
+    // 合わせる相手（アリサのメッセージ）がこの画面にないとき（あとから開き直したなど）は、位置をそのままにする
+    renderIf(cid, (first || !S.ui.userScrolled) && S.ui.anchor != null ? { anchor: true } : { keepScroll: true });
     first = false;
     nextFrame(pump);
     let stop = false;
-    const before = mem.memory || '';
+    const before = mem.memory || '', omoBefore = mem.omoide || '';
     try {
       const r = await converse(eff, groupView(msgs, mem), S.stream.ctrl.signal, t => { if (S.stream) S.stream.text = t; }, c.cutAt || 0, c);
       if (S.stream){
@@ -1712,7 +1726,7 @@ async function runGroup(cid, skip){
           new Promise(res => setTimeout(res, 4000)),
         ]);
       }
-      if (eff.memory !== mem.memory || eff.memoryPrev !== mem.memoryPrev || eff.omoide !== mem.omoide){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; mem.omoide = eff.omoide; await savePersonas(); }
+      if (eff.memory !== mem.memory || eff.memoryPrev !== mem.memoryPrev || eff.omoide !== mem.omoide){ syncBack(mem, eff, r.ops, before, omoBefore); await savePersonas(); }
       const text = cleanGroupReply(r.text, mem, members);
       if (text && !isPass(text)){
         const m = { role: 'assistant', who: mem.id, text, ts: Date.now() };
@@ -1727,7 +1741,7 @@ async function runGroup(cid, skip){
         msgs.push(m);
       }
     } catch (e){
-      if (eff.memory !== mem.memory || eff.omoide !== mem.omoide){ mem.memory = eff.memory; mem.memoryPrev = eff.memoryPrev; mem.omoide = eff.omoide; await savePersonas(); }
+      if (eff.memory !== mem.memory || eff.omoide !== mem.omoide){ syncBack(mem, eff, e.ops, before, omoBefore); await savePersonas(); }
       if (e.name === 'AbortError'){
         const t = S.stream && S.stream.text;
         if (t && t.trim()) msgs.push(withMem(c, mem, withFlags({ role: 'assistant', who: mem.id, text: cleanGroupReply(t, mem, members), ts: Date.now(), stopped: true }, e), e, before));
@@ -1743,19 +1757,19 @@ async function runGroup(cid, skip){
   c.updatedAt = Date.now();
   checkCut(c, msgs);
   await saveMsgs(cid); await saveChats();
-  render({ keepScroll: true });
+  renderIf(cid, { keepScroll: true });
 }
 
 async function runAssistant(cid){
   const c = chat(cid), p = persona(c.personaId);
   if (isGroup(p)) return runGroup(cid);
   const msgs = await getMsgs(cid);
-  if (!S.settings.apiKey){ setErr(cid, { message: '設定でAPIキーを貼ってね', retry: true }); render(); return; }
+  if (!S.settings.apiKey){ setErr(cid, { message: '設定でAPIキーを貼ってね', retry: true }); renderIf(cid); return; }
   S.stream = { chatId: cid, text: '', shown: 0, done: false, ctrl: new AbortController() };
   setErr(cid, null);
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ S.ui.anchor = i; break; }
   S.ui.userScrolled = false;
-  render({ anchor: true });
+  renderIf(cid, { anchor: true });
   nextFrame(pump);
   const before = p.memory || '';
   try {
@@ -1795,7 +1809,7 @@ async function runAssistant(cid){
     c.updatedAt = Date.now();
     checkCut(c, msgs);
     await saveMsgs(cid); await saveChats();
-    render({ keepScroll: true });
+    renderIf(cid, { keepScroll: true });
   }
 }
 
@@ -2329,7 +2343,7 @@ const actions = {
     if (!text && !atts.length) return;
     // 返事を頼んでいるあいだは、次を始めない（0.16.3）。押してから返事を頼み始めるまでの隙に、もう一度押されても二重に送らないように。
     // 3人のお部屋で、ひとりずつ話すあいだ（S.stream がいない一瞬）も同じ
-    if (S.stream || S.running){ if (S.running && !S.stream) toast('返事が終わるまで待ってね'); return; }
+    if (S.stream || S.running){ toast('返事が終わるまで待ってね'); return; } // 打った字はそのまま残す（0.16.9。前は S.stream のときは知らせなかった）
     const cid = S.view.id;
     if (S.diaryRun && S.diaryRun.chatId === cid){ toast('日記を書き終わるまで待ってね'); return; }
     S.running = cid;
@@ -2634,7 +2648,7 @@ const actions = {
     if (isGroup(d) && !(d.members || []).length){ toast('いっしょにいるひとを選んでね'); return; }
     d.name = d.name.trim(); d.model = d.model.trim();
     const i = S.personas.findIndex(p => p.id === d.id);
-    if (i >= 0) S.personas[i] = d; else S.personas.push(d);
+    if (i >= 0) mergePersona(S.personas[i], d, S.ui.pdBase || {}); else S.personas.push(d);
     await savePersonas();
     toast('保存したよ');
     history.back();
@@ -2827,6 +2841,29 @@ function setModel(v){
   render({ keepScroll: true });
 }
 
+// お部屋の設定を保存するとき（0.16.9）：
+// ・アリサが触っていない欄は、今の中身をそのまま残す（開いているあいだに返事がメモリや思い出に書いていても消さない）
+// ・メモリや思い出の棚を両方が変えていたら、アリサの版を残して、開いているあいだにみんなが書いた行を下に足す（どちらも消さない）
+// ・お部屋の入れものは置きかえず、中身を書きかえる（動いている返事はこの入れものに書くので、保存のあとに書いた分も消えない）
+function mergePersona(cur, d, base){
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const out = {};
+  for (const k of new Set([...Object.keys(cur), ...Object.keys(d)])) out[k] = same(d[k], base[k]) ? cur[k] : d[k];
+  for (const k of ['memory', 'omoide']) if (!same(d[k], base[k]) && !same(cur[k], base[k])) out[k] = mergeAdded(d[k] || '', base[k] || '', cur[k] || '');
+  for (const k of Object.keys(cur)) if (!(k in out) || out[k] === undefined) delete cur[k];
+  for (const k of Object.keys(out)) if (out[k] !== undefined) cur[k] = out[k];
+}
+// 開いたとき（base）になくて、今（cur）にある行を、アリサの版（mine）の下に足す。アリサの版にもうある行は足さない
+function mergeAdded(mine, base, cur){
+  const count = new Map();
+  for (const l of base.split('\n')) count.set(l, (count.get(l) || 0) + 1);
+  const added = [];
+  for (const l of cur.split('\n')){ const n = count.get(l) || 0; if (n > 0) count.set(l, n - 1); else if (l.trim()) added.push(l); }
+  const have = new Set(mine.split('\n'));
+  const add = added.filter(l => !have.has(l));
+  if (!add.length) return mine;
+  return (mine.trim() ? mine.replace(/\s+$/, '') + '\n' : '') + add.join('\n');
+}
 function collectPD(){
   const d = S.ui.pd;
   if (!d || !$('#pName')) return;
