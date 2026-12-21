@@ -299,7 +299,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.16.9';
+const APP_VERSION = '0.16.10';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -312,6 +312,7 @@ const MODELS = [
   ['claude-fable-5-2',  8, 40, 'Fable 5.2', 0.20], // 2026.11.09 公開（開発者サイトの「モデルを比較」で確認）
   ['claude-fable-5-1', 10, 50, 'Fable 5.1', 0.25],
   ['claude-fable-5',   10, 50, 'Fable 5',   1],
+  ['claude-opus-5-6',   4, 20, 'Opus 5.6',  0.20],
   ['claude-opus-5-5',   4, 20, 'Opus 5.5',  0.20],
   ['claude-opus-5',     5, 25, 'Opus 5',    0.50],
   ['claude-opus-4-8',   5, 25, 'Opus 4.8',  0.50],
@@ -449,7 +450,18 @@ const S = {
   attDrafts: {}, // 書きかけの添付（チャットごと。アプリを開いているあいだだけ）
   shiori: [],    // 栞（0.16.6）
   errs: {},      // 返事のエラー（チャットごと）。画面を移っても残す（0.16.8。前は S.ui.error で、画面を移ると消えていた）
+  organizing: null, // メモリの整理を頼んでいるチャット（{ cid, pid, ctrl }）。画面を移っても残す（0.16.10。前は S.ui で、画面を移ると忘れていた）
+  memDone: {},   // 整理が終わったお知らせ（チャットごとの文）。「閉じる」まで残す（0.16.10）
 };
+// メモリの整理中は、次を始めない（0.16.10）。整理はメモリをまるごと書き直すので、そのあいだに返事が書いた分が消えてしまうため
+function organizingNow(){ if (!S.organizing) return false; const p = persona(S.organizing.pid); toast(`${p ? p.name + 'の' : ''}メモリの整理が終わるまで待ってね`); return true; }
+// バックアップから戻せないとき（0.16.10）：頼みごとの途中で中身を入れかえると、終わったときの保存で、そのチャットの会話が空になるため
+function restoreBusy(){
+  if (organizingNow()) return true;
+  if (S.diaryRun){ toast('日記を書き終わるまで待ってね'); return true; }
+  if (S.stream || S.running){ toast('返事が終わるまで待ってね'); return true; }
+  return false;
+}
 // 返事のエラーを出す・消す。e は { message, detail?, retry?, stopped?, mem? }。null で消す
 function setErr(cid, e){ if (e) S.errs[cid] = Object.assign({ chatId: cid }, e); else delete S.errs[cid]; }
 
@@ -654,7 +666,7 @@ function flagBody(m){
   if (s) h += `<div class="fsec"><div class="fh">ここでキャッシュを書き直した</div>
     <div class="ftab"><span>読み込み</span><b>${tokN(s.read)} トークン</b><span>書き込み</span><b>${tokN(s.write)} トークン</b><span>　うち1時間</span><b>${tokN(s.w1h)}</b><span>　うち5分</span><b>${tokN(s.w5m)}</b><span>ふつうの入力</span><b>${tokN(s.input)} トークン</b>
     <span>前の返事のときキャッシュにあった量</span><b>${s.prev != null ? tokN(s.prev) + ' トークン' : 'わからない'}</b><span>前の頼みから</span><b>${s.gap}分</b><span>書き込みにかかったぶん</span><b>約${money(s.cost)}</b></div>
-    <div class="fd" style="margin-top:8px">${s.why.length ? '考えられること：<br>' + s.why.map(w => '・' + esc(w)).join('<br>') : '理由はわからない。前の頼みから1時間以内で、会話を切った直後でもモデルを変えた直後でもないのに、前の返事のときのキャッシュをほとんど読めなかった。'}</div></div>`;
+    <div class="fd" style="margin-top:8px">${s.why.length ? '考えられること：<br>' + s.why.map(w => '・' + esc(w)).join('<br>') : '理由はわからない。前の頼みから1時間以内で、会話を切った直後でもモデルを変えた直後でもないのに、前の返事のときのキャッシュを読みきれなくて、書き直した分がある。'}</div></div>`;
   return h + `<div class="trbar" style="margin:4px -10px 0"><button class="act" data-act="copyFlag">コピー</button></div>`;
 }
 // ===== サイドバー =====
@@ -798,13 +810,14 @@ function chatView(cid){
       <div class="btns"><button class="btn" data-act="cutNow">切る</button><button class="btn ghost wide" data-act="jumpCut">切れ目を見る</button><button class="btn ghost" data-act="cutLater">あとで</button></div></div>`;
   }
   const memLim = Number(S.settings.memChars) || 4000, memLen = (p.memory || '').length;
-  if (!streaming && !S.ui.organizing && memLen > memLim && (!p.memSnooze || memLen > p.memSnooze)){
+  if (!streaming && !(S.organizing && S.organizing.pid === p.id) && memLen > memLim && (!p.memSnooze || memLen > p.memSnooze)){
     h += `<div class="cutbox">${esc(p.name)}のメモリが長くなってきたよ（${memLen}字）。整理してもらう？整理する前の版はとっておくから、お部屋の設定から戻せるよ。
       <div class="btns"><button class="btn" data-act="organizeMem">整理してもらう</button><button class="btn ghost" data-act="organizeLater">あとで</button></div></div>`;
   }
-  if (S.ui.organizing) h += `<div class="cutbox">${esc(p.name)}がメモリを整理しているところ…</div>`;
+  if (S.organizing && S.organizing.cid === cid) h += `<div class="cutbox">${esc(p.name)}がメモリを整理しているところ…
+      <div class="btns"><button class="btn ghost" data-act="stopOrganize">止める</button></div></div>`;
   // 整理が終わったら「〇字 → 〇字」を、閉じるまで出しておく
-  if (S.ui.memDone && S.ui.memDone.cid === cid && !S.ui.organizing) h += `<div class="cutbox" role="status">${esc(S.ui.memDone.text)}
+  if (S.memDone[cid] && !(S.organizing && S.organizing.cid === cid)) h += `<div class="cutbox" role="status">${esc(S.memDone[cid])}
       <div class="btns"><button class="btn ghost" data-act="closeMemDone">閉じる</button></div></div>`;
   if (S.diaryRun && S.diaryRun.chatId === cid){
     h += `<div class="cutbox" role="status">${esc(S.diaryRun.name)}が日記を書いてるよ<br><span class="sub" id="diaryCount">${esc(diaryPhase())}</span>
@@ -1240,7 +1253,8 @@ const TOOLS = [
     description: '自分のメモリ全体を整理して書き直す。アリサに「整理しといて」と頼まれたとき、またはアプリから整理を頼まれたときだけ使う。大事なこと（約束・変化）を落とさないこと。重なりをまとめ、古くなったことを書き換える。書き方は memory_add と同じ。',
     input_schema: { type: 'object', properties: { content: { type: 'string', description: '整理したあとのメモリ全体' } }, required: ['content'] } },
 ];
-async function runTool(p, name, input){
+// here は、いま送っている会話 { cid, from }。search_past で、もう本人に届いているところ（from から後ろ）を探さないために使う（0.16.10）
+async function runTool(p, name, input, here){
   input = input || {};
   // 思い出の棚も、棚のファイルのひとつとして読める（いちばん前）
   const shelf = [{ name: OMOIDE, text: p.omoide || '' }, ...(p.knowledge || []).filter(k => k.on === false)];
@@ -1257,11 +1271,16 @@ async function runTool(p, name, input){
     const q = String(input.query || '').trim();
     if (!q) return { msg: '探す言葉が空でした。', note: null, log: null };
     const terms = q.split(/[\s\u3000、,]+/).filter(Boolean).map(t => t.toLowerCase());
-    const hits = [];
-    shelf.forEach(k => {
-      const low = k.text.toLowerCase();
-      terms.forEach(w => { let at = low.indexOf(w), n = 0; while (at >= 0 && n < 3){ hits.push({ k, at }); at = low.indexOf(w, at + w.length); n++; } });
+    // ファイルごとに、当てはまるところを集める（言葉ごとに3か所まで。言葉をひとつずつ順番に）
+    const per = shelf.map(k => {
+      const low = k.text.toLowerCase(), list = [];
+      const pos = terms.map(w => ({ w, at: low.indexOf(w) }));
+      for (let n = 0; n < 3; n++) pos.forEach(x => { if (x.at < 0) return; list.push({ k, at: x.at }); x.at = low.indexOf(x.w, x.at + x.w.length); });
+      return list;
     });
+    // 返す6か所は、ファイルからひとつずつ順番に取る（ひとつのファイルだけで埋まらないように。0.16.10）
+    const hits = [];
+    for (let n = 0; per.some(l => l.length > n); n++) per.forEach(l => { if (l[n]) hits.push(l[n]); });
     if (!hits.length) return { msg: `棚の中に「${q}」は見つかりませんでした。`, note: null, log: `棚で「${q}」を探した。見つからなかった` };
     const out = hits.slice(0, 6).map(h => { const st = Math.max(0, h.at - 200); return `【${h.k.name}】${st > 0 ? '…' : ''}${h.k.text.slice(st, st + 450)}${st + 450 < h.k.text.length ? '…' : ''}`; }).join('\n\n');
     return { msg: out, note: null, log: `棚で「${q}」を探した。見つかった` };
@@ -1274,7 +1293,9 @@ async function runTool(p, name, input){
     const inRoom = x => { if (x.personaId === p.id) return true; const g = persona(x.personaId); return isGroup(g) && (g.members || []).includes(p.id); };
     for (const ch of S.chats.filter(inRoom)){
       const ms = await getMsgs(ch.id);
-      ms.forEach(m => {
+      ms.forEach((m, i) => {
+        // いまのチャットの、まだ送っているところは探さない（もう本人に届いているので。昔の話がはみ出さないように。0.16.10）。日記の中身は送っていないので探す
+        if (here && ch.id === here.cid && i >= here.from && !m.diary) return;
         // 日記は、中身（本人が書いた文）も探す
         const full = m.diary ? (m.text || '') + '\n' + (m.diary.src || '') : (m.text || '');
         const low = full.toLowerCase();
@@ -1283,7 +1304,7 @@ async function runTool(p, name, input){
       });
     }
     hits.sort((a, b) => b.score - a.score || b.m.ts - a.m.ts);
-    if (!hits.length) return { msg: `「${q}」は、過去の会話に見つかりませんでした。`, note: '過去の会話を探したよ', log: `過去の会話を「${q}」で探した。見つからなかった` };
+    if (!hits.length) return { msg: `「${q}」は、過去の会話に見つかりませんでした。${here ? '（いま届いている会話の中は探していません）' : ''}`, note: '過去の会話を探したよ', log: `過去の会話を「${q}」で探した。見つからなかった` };
     const out = hits.slice(0, 6).map(h => {
       const t = h.t, st = Math.max(0, h.pos - 150);
       const g = persona(h.ch.personaId), room = isGroup(g) ? g.name + '　' : '';
@@ -1604,7 +1625,7 @@ async function converse(p, msgs, signal, onText, cutAt, c){
     if (r.stop !== 'tool_use') return { text: shown, stop: r.stop, notes, thoughts, logs, ops, fell: o.fell, miss };
     const results = [];
     for (const b of r.blocks.filter(b => b.type === 'tool_use')){
-      const res = await runTool(p, b.name, b.input);
+      const res = await runTool(p, b.name, b.input, c ? { cid: c.id, from: cutAt || 0 } : null);
       if (res.note && !notes.includes(res.note)) notes.push(res.note);
       if (res.log && !logs.includes(res.log)) logs.push(res.log);
       if (res.op) ops.push(res.op);
@@ -2343,6 +2364,7 @@ const actions = {
     if (!text && !atts.length) return;
     // 返事を頼んでいるあいだは、次を始めない（0.16.3）。押してから返事を頼み始めるまでの隙に、もう一度押されても二重に送らないように。
     // 3人のお部屋で、ひとりずつ話すあいだ（S.stream がいない一瞬）も同じ
+    if (organizingNow()) return;
     if (S.stream || S.running){ toast('返事が終わるまで待ってね'); return; } // 打った字はそのまま残す（0.16.9。前は S.stream のときは知らせなかった）
     const cid = S.view.id;
     if (S.diaryRun && S.diaryRun.chatId === cid){ toast('日記を書き終わるまで待ってね'); return; }
@@ -2369,6 +2391,7 @@ const actions = {
   },
   stop(){ if (S.stream) S.stream.ctrl.abort(); },
   async retry(){
+    if (organizingNow()) return;
     if (S.stream || S.running) return;
     const cid = S.view.id, c = chat(cid), p = persona(c.personaId);
     // 日記を書いているあいだは、送る・作り直すと同じに始めない（0.16.5）
@@ -2395,6 +2418,7 @@ const actions = {
     } finally { S.running = null; }
   },
   async regen(){
+    if (organizingNow()) return;
     if (S.stream || S.running) return;
     const cid = S.view.id;
     S.running = cid;
@@ -2509,7 +2533,9 @@ const actions = {
     await savePersonas(); await saveMsgs(cid); await saveChats();
     toast(undoneText(m.memOps)); render({ keepScroll: true });
   },
-  closeMemDone(){ S.ui.memDone = null; render({ keepScroll: true }); },
+  // 整理のあいだは送れないので、止められるようにしておく（電波が切れて終わらないときなど。0.16.10）
+  stopOrganize(){ if (S.organizing) S.organizing.ctrl.abort(); },
+  closeMemDone(){ delete S.memDone[S.view.id]; render({ keepScroll: true }); },
   async organizeLater(){
     const c = chat(S.view.id), p = persona(c.personaId);
     p.memSnooze = (p.memory || '').length + 1000;
@@ -2517,25 +2543,44 @@ const actions = {
   },
   async organizeMem(){
     const cid = S.view.id, c = chat(cid), p = persona(c.personaId);
-    if (S.stream || S.running || S.ui.organizing) return;
+    if (organizingNow()) return;
+    if (S.stream || S.running) return;
     if (!S.settings.apiKey){ toast('設定でAPIキーを貼ってね'); return; }
-    S.ui.organizing = true; S.ui.memDone = null; render({ keepScroll: true });
+    const ctrl = new AbortController();
+    S.organizing = { cid, pid: p.id, ctrl }; delete S.memDone[cid]; render({ keepScroll: true });
     const before = p.memory || '', omoBefore = (p.omoide || '').length, lim = Number(S.settings.memChars) || 4000;
+    // 整理が途中までだったとき：思い出へ移しかけた分などを、整理の前に戻す（0.16.10。戻さないと、もう一度頼んだとき同じ文がふたつ入る）
+    const putBack = ops => { const x = revertMemOps(p, ops); p.memory = x.mem; p.omoide = x.omo; };
+    const finished = ops => (ops || []).some(o => o.type === 'rewrite');
     try {
-      await converse(p, [{ role: 'user', text: organizeAsk(before.length, lim) }], new AbortController().signal, () => {}, 0);
+      let r = null;
+      try { r = await converse(p, [{ role: 'user', text: organizeAsk(before.length, lim) }], ctrl.signal, () => {}, 0); }
+      catch (e){
+        // メモリの書き直しまで済んでいたら、最後のひとことだけ失敗したということなので、整理できたと数える
+        if (!finished(e.ops)){
+          const back = e.ops && e.ops.length ? '移しかけた分は、整理の前に戻してあるよ。' : '';
+          if (back) putBack(e.ops);
+          if (e.name === 'AbortError') S.memDone[cid] = `メモリの整理を止めたよ。${back}`;
+          else if (back) S.memDone[cid] = `メモリの整理が途中で止まったよ（${e.message}）。${back}`;
+          throw e;
+        }
+      }
+      // エラーではないけど、思い出へ移しただけでメモリがそのままのとき
+      if (r && !finished(r.ops) && r.ops.length && (p.memory || '') === before) putBack(r.ops);
       // 短くなったときだけ「整理できた」と数える。同じか増えたときは、そこから1000字増えるまで声をかけない（0.16）
       const after = p.memory || '', moved = (p.omoide || '').length - omoBefore;
       const nums = `${before.length.toLocaleString('ja-JP')}字 → ${after.length.toLocaleString('ja-JP')}字`;
       const mv = moved > 0 ? `思い出の棚に${moved.toLocaleString('ja-JP')}字移したよ。` : '';
-      if (after.length < before.length){ p.memSnooze = null; S.ui.memDone = { cid, text: `${p.name}がメモリを整理したよ（${nums}）。${mv}` }; }
+      if (after.length < before.length){ p.memSnooze = null; S.memDone[cid] = `${p.name}がメモリを整理したよ（${nums}）。${mv}`; }
       else {
         p.memSnooze = after.length + 1000;
-        S.ui.memDone = { cid, text: `${after === before ? '整理されなかったみたい' : `${p.name}がメモリを整理したけど、短くならなかったよ`}（${nums}）。${mv}あと1000字増えるまで声をかけないね。` };
+        S.memDone[cid] = `${after === before ? '整理されなかったみたい' : `${p.name}がメモリを整理したけど、短くならなかったよ`}（${nums}）。${mv}あと1000字増えるまで声をかけないね。`;
       }
-    } catch (e){ toast(e.message || '整理できなかったよ'); }
-    S.ui.organizing = false;
+    } catch (e){ if (e.name !== 'AbortError') toast(e.message || '整理できなかったよ'); }
+    finally { S.organizing = null; }
+    if (!chat(cid)) delete S.memDone[cid]; // 整理のあいだにチャットを消していたら
     await savePersonas();
-    if (S.view.name === 'chat' && S.view.id === cid) render({ keepScroll: true });
+    renderIf(cid, { keepScroll: true });
   },
   restoreMem(){
     collectPD();
@@ -2657,7 +2702,7 @@ const actions = {
     const d = S.ui.pd;
     if (!confirm(`${d.name}のお部屋を消します。チャットも全部消えます。`)) return;
     if (!confirm('本当に消していい？元には戻せません。')) return;
-    for (const c of S.chats.filter(c => c.personaId === d.id)){ delete S.msgs[c.id]; await DB.del('msgs:' + c.id); delete S.drafts[c.id]; delete S.attDrafts[c.id]; delete S.errs[c.id]; }
+    for (const c of S.chats.filter(c => c.personaId === d.id)){ delete S.msgs[c.id]; await DB.del('msgs:' + c.id); delete S.drafts[c.id]; delete S.attDrafts[c.id]; delete S.errs[c.id]; delete S.memDone[c.id]; }
     await DB.set('drafts', S.drafts); // 書きかけも一緒に消す（0.16.7）
     S.chats = S.chats.filter(c => c.personaId !== d.id);
     S.personas = S.personas.filter(p => p.id !== d.id);
@@ -2721,14 +2766,14 @@ const actions = {
     await saveMsgs(cid); await saveChats();
     toast('日記を消したよ'); render({ keepScroll: true });
   },
-  restore(){ $('#restoreFile').click(); },
+  restore(){ if (!restoreBusy()) $('#restoreFile').click(); },
 };
 
 async function removeChat(id){
   const c = chat(id);
   if (!c || (S.stream && S.stream.chatId === id) || S.running === id) return false;
   if (!confirm(`No.${c.no} のチャットを消します。元には戻せません。`)) return false;
-  delete S.drafts[id]; delete S.attDrafts[id]; DB.set('drafts', S.drafts); delete S.errs[id];
+  delete S.drafts[id]; delete S.attDrafts[id]; DB.set('drafts', S.drafts); delete S.errs[id]; delete S.memDone[id];
   S.chats = S.chats.filter(x => x.id !== c.id);
   delete S.msgs[c.id];
   // 番号を詰める：残ったチャットを古い順に1から振り直す
@@ -2792,7 +2837,6 @@ function undoneText(ops){
   const o = (ops || []).some(x => x.type === 'omoide'), m = (ops || []).some(x => x.type !== 'omoide');
   return o && m ? 'メモリと思い出の棚を元に戻したよ' : o ? '思い出の棚を元に戻したよ' : 'メモリを元に戻したよ';
 }
-// 消える返事が書いたメモリは、聞かずにそのまま戻す
 // 消した返事がメモリや思い出に書いていた分を、もう一度書く（作り直しがエラーで失敗して、元の返事を戻すとき。0.16.6）
 function redoMemOps(p, ops){
   let mem = p.memory || '', omo = p.omoide || '', ok = true;
@@ -2818,6 +2862,7 @@ async function redoRemoved(c, back){
   }
   if (changed) await savePersonas();
 }
+// 消える返事が書いたメモリは、聞かずにそのまま戻す
 async function revertRemoved(c, removed){
   let changed = false;
   for (const m of [...removed].reverse()){
@@ -2943,7 +2988,7 @@ const changes = {
   },
   async restoreFile(t){
     const f = t.files[0];
-    if (!f) return;
+    if (!f || restoreBusy()) return;
     let j;
     try { j = JSON.parse(await f.text()); } catch(e){ toast('ファイルが読めなかったよ'); return; }
     if (!j || j.app !== 'minna-no-oheya' || !j.data){ toast('このアプリのバックアップじゃないみたい'); return; }
@@ -2968,7 +3013,7 @@ const changes = {
     if (!entries.some(([k]) => k === 'settings')) entries.push(['settings', Object.assign({}, S.settings)]);
     try { await DB.replaceAll(entries); }
     catch(e){ toast('戻せなかったよ。今のデータはそのまま残ってる'); return; }
-    S.msgs = {}; S._dcache = null; S.errs = {}; S.attDrafts = {};
+    S.msgs = {}; S._dcache = null; S.errs = {}; S.memDone = {}; S.attDrafts = {};
     await load();
     S.settings.apiKey = key; await saveSettings();
     S.view = { name: 'home' }; S.ui = {};
