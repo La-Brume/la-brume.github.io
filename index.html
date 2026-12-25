@@ -299,7 +299,7 @@ input.switch:checked::before{transform:translateX(20px);background:var(--onaccen
 'use strict';
 
 /* ===== 基本設定 ===== */
-const APP_VERSION = '0.16.10';
+const APP_VERSION = '0.16.11';
 const BACKUP_FORMAT = 1;
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_TOKENS = 32000;
@@ -475,6 +475,11 @@ async function load(){
   S.settings = Object.assign({ apiKey: '', sendDate: true, monthlyCap: 100, userPrefs: '', showThink: false, cutChars: 60000, cycleDay: 22, memChars: 4000 }, (await DB.get('settings')) || {});
   S.personas = (await DB.get('personas')) || [];
   S.chats = (await DB.get('chats')) || [];
+  // 0.16.10 までのチャットには、モデルの記録がない。最後に送ったときのモデルが控え（sysMem）に残っていれば、それを使う（0.16.11）
+  for (const c of S.chats) if (!c.model && c.sysMem){
+    const last = Object.values(c.sysMem).filter(x => x && x.model).sort((a, b) => b.at - a.at)[0];
+    if (last) c.model = last.model;
+  }
   S.usage = (await DB.get('usage')) || {};
   S.drafts = (await DB.get('drafts')) || {};
   S.shiori = (await DB.get('shiori')) || [];
@@ -520,6 +525,13 @@ const persona = id => S.personas.find(p => p.id === id);
 const chat = id => S.chats.find(c => c.id === id);
 const monthUsed = () => S.usage[periodKey()] || 0;
 const isWarn = () => monthUsed() >= (Number(S.settings.monthlyCap) || 100) * 0.8;
+// そのチャットで使うモデルと料金（0.16.11）。チャットごとに最後に選んだモデル（c.model）。まだ話していないチャットは、お部屋の設定のモデル。
+// 料金は、お部屋の設定と同じモデルならお部屋に書いてある料金、違うモデルなら一覧の料金
+function modelOf(c, p){
+  const model = (c && c.model) || p.model;
+  const pr = model === p.model ? null : priceFor(model);
+  return { model, priceIn: pr ? pr[0] : p.priceIn, priceOut: pr ? pr[1] : p.priceOut };
+}
 const initialOf = p => (p.initial || p.name || '？').slice(0, 2);
 const avatarHtml = (p, cls = '') => `<span class="avatar${cls ? ' ' + cls : ''}">${p.avatar ? `<img src="${p.avatar}" alt="">` : esc(initialOf(p))}</span>`;
 
@@ -597,11 +609,12 @@ function sheetHtml(){
   if (!sh || !p) return '';
   let title = '', body = '', cls = '';
   if (sh.type === 'model'){
+    const cur = modelOf(c, p).model;
     title = 'モデルを選択'; cls = 'fit';
-    body = `<div class="mlist">${MODELS.map(m => `<button class="mrow" data-act="pickModel" data-m="${m[0]}"><span class="grow">${esc(m[3])}</span>${m[0] === p.model ? `<span class="ck">${ICON.check}</span>` : ''}</button>`).join('')}</div>
+    body = `<div class="mlist">${MODELS.map(m => `<button class="mrow" data-act="pickModel" data-m="${m[0]}"><span class="grow">${esc(m[3])}</span>${m[0] === cur ? `<span class="ck">${ICON.check}</span>` : ''}</button>`).join('')}</div>
       <div class="mlist" style="margin-top:12px">${sh.custom
-        ? `<div style="padding:12px"><input class="t" id="customModel" placeholder="モデル名（claude-…）" value="${priceFor(p.model) ? '' : esc(p.model)}" autocomplete="off" spellcheck="false" aria-label="モデル名"><button class="btn" data-act="pickCustomModel" style="margin-top:10px">これにする</button></div>`
-        : `<button class="mrow" data-act="customModel"><span class="grow">ほかのモデル${priceFor(p.model) ? '' : `（${esc(p.model)}）`}</span>${priceFor(p.model) ? ICON.chev : `<span class="ck">${ICON.check}</span>`}</button>`}</div>`;
+        ? `<div style="padding:12px"><input class="t" id="customModel" placeholder="モデル名（claude-…）" value="${priceFor(cur) ? '' : esc(cur)}" autocomplete="off" spellcheck="false" aria-label="モデル名"><button class="btn" data-act="pickCustomModel" style="margin-top:10px">これにする</button></div>`
+        : `<button class="mrow" data-act="customModel"><span class="grow">ほかのモデル${priceFor(cur) ? '' : `（${esc(cur)}）`}</span>${priceFor(cur) ? ICON.chev : `<span class="ck">${ICON.check}</span>`}</button>`}</div>`;
   } else if (sh.type === 'think'){
     title = '考えたこと'; cls = sh.full ? 'full' : '';
     body = thinkBody(c, sh);
@@ -837,8 +850,9 @@ function chatView(cid){
   h += `<div id="spacer" style="flex-shrink:0;height:0"></div></div>`;
   if (ed != null) h += `<div class="editbar"><span>書き直し中。送ると、ここから先の返事は作り直しになるよ</span><button class="act" data-act="cancelEdit">やめる</button></div>`;
   const atts = S.ui.att || [];
-  const opts = MODELS.map(m => `<option value="${m[0]}" ${m[0] === p.model ? 'selected' : ''}>${esc(m[3])}</option>`).join('')
-    + (priceFor(p.model) ? '' : `<option value="${esc(p.model)}" selected>${esc(p.model)}</option>`);
+  const curModel = modelOf(c, p).model;
+  const opts = MODELS.map(m => `<option value="${m[0]}" ${m[0] === curModel ? 'selected' : ''}>${esc(m[3])}</option>`).join('')
+    + (priceFor(curModel) ? '' : `<option value="${esc(curModel)}" selected>${esc(curModel)}</option>`);
   if (S.ui.jumped) h += `<div class="tbwrap"><button class="tobottom" id="toBottom" data-act="toBottom">↓ いちばん下へ</button></div>`;
   h += `<div class="composer"><div class="cbox${composerCompact() ? ' compact' : ''}">
     ${atts.length ? `<div class="atts">${atts.map((a, i) => `<div class="att">${a.kind === 'image' ? `<img src="data:${a.mime};base64,${a.data}" alt="${esc(a.name)}" data-act="viewImg">` : esc(a.name)}${a.kind === 'image' && a.hi ? `<button class="sharp${a.sharp ? ' on' : ''}" data-act="toggleSharp" data-i="${i}" aria-pressed="${a.sharp ? 'true' : 'false'}">${a.sharp ? '✓くっきり' : 'くっきり'}</button>` : ''}<button class="x" data-act="rmAtt" data-i="${i}" aria-label="${esc(a.name)}を外す">×</button></div>`).join('')}</div>` : ''}
@@ -846,7 +860,7 @@ function chatView(cid){
     <textarea id="input" rows="1" placeholder="メッセージ"></textarea>
     <div class="crow">
       <button class="cbtn" data-act="attach" aria-label="写真やファイルを添える">${ICON.plus}</button>
-      <button class="mchip" data-act="openModels" aria-label="モデルを選ぶ">${esc(modelLabel(p.model))}${ICON.down}</button>
+      <button class="mchip" data-act="openModels" aria-label="モデルを選ぶ">${esc(modelLabel(curModel))}${ICON.down}</button>
       <span class="grow"></span>
       ${streaming
         ? `<button class="send" data-act="stop" aria-label="止める">${ICON.stop}</button>`
@@ -926,12 +940,13 @@ function groupFormHtml(d, isNew){
     <label class="f">いっしょにいるひと</label>
     ${cands.map(x => `<label class="gmem"><input type="checkbox" class="gm" value="${x.id}" ${(d.members || []).includes(x.id) ? 'checked' : ''}>${avatarHtml(x, 's')}${esc(x.name)}</label>`).join('')}
     <div class="hint">それぞれ、自分のカスタム指示・ナレッジ・メモリのまま話します。メモリはそれぞれ自分のメモリに書きます。</div>
-    <label class="f" for="pModelSel">この部屋のモデル（みんな同じ）</label>
+    <label class="f" for="pModelSel">この部屋のモデル（みんな同じ。新しいチャットのはじまり）</label>
     <select class="t" id="pModelSel" data-change="modelSel">
       ${MODELS.map(m => `<option value="${m[0]}" ${m[0] === d.model ? 'selected' : ''}>${esc(m[3])}（${m[0]}）</option>`).join('')}
       <option value="__other" ${priceFor(d.model) ? '' : 'selected'}>ほかのモデル（自分で書く）</option>
     </select>
     <input class="t" id="pModel" autocomplete="off" spellcheck="false" value="${esc(d.model)}" style="margin-top:8px;${priceFor(d.model) ? 'display:none' : ''}" aria-label="モデル名">
+    <div class="hint">もう話しているチャットのモデルは変わりません。チャットのモデルは、入力欄のモデル名を押して変えます。</div>
     <label class="toggle"><input type="checkbox" id="pThink" ${d.think !== false ? 'checked' : ''}>返事の前に考える</label>
     <div class="section"><button class="btn" data-act="savePersona">保存する</button>
     ${isNew ? '' : '<button class="btn danger" data-act="deletePersona" style="margin-top:28px">この部屋を消す</button>'}</div>
@@ -960,12 +975,13 @@ function personaView(id){
     <input type="file" id="avatarFile" accept="image/*" hidden data-change="avatarFile">
     <div class="hint">画像がないときは、頭の字を出します。</div>
 
-    <label class="f" for="pModelSel">モデル</label>
+    <label class="f" for="pModelSel">モデル（新しいチャットのはじまり）</label>
     <select class="t" id="pModelSel" data-change="modelSel">
       ${MODELS.map(m => `<option value="${m[0]}" ${m[0] === d.model ? 'selected' : ''}>${esc(m[3])}（${m[0]}）</option>`).join('')}
       <option value="__other" ${priceFor(d.model) ? '' : 'selected'}>ほかのモデル（自分で書く）</option>
     </select>
     <input class="t" id="pModel" autocomplete="off" spellcheck="false" value="${esc(d.model)}" style="margin-top:8px;${priceFor(d.model) ? 'display:none' : ''}" aria-label="モデル名">
+    <div class="hint">もう話しているチャットのモデルは変わりません。チャットのモデルは、入力欄のモデル名を押して変えます。</div>
 
     <div class="pair"><div><label class="f" for="pIn">入力の料金（1Mあたり$）</label><input class="t" id="pIn" type="number" inputmode="decimal" step="0.01" value="${esc(d.priceIn)}"></div>
     <div><label class="f" for="pOut">出力の料金（1Mあたり$）</label><input class="t" id="pOut" type="number" inputmode="decimal" step="0.01" value="${esc(d.priceOut)}"></div></div>
@@ -1432,10 +1448,10 @@ function checkMiss(c, p, prev, u, o, hs){
   const cc = u.cache_creation || null;
   const w1h = cc ? (cc.ephemeral_1h_input_tokens || 0) : (o.ttl ? write : 0), w5m = cc ? (cc.ephemeral_5m_input_tokens || 0) : (o.ttl ? 0 : write);
   // 次の返事で比べるために覚えておく
-  Object.assign(s, { tok: read + write, model: p.model, ver: APP_VERSION, hs });
+  Object.assign(s, { tok: read + write, model: o.mdl.model, ver: APP_VERSION, hs });
   if (!prev) return null;
   const gap = Date.now() - prev.at;
-  if (gap >= 60 * 60000 || prev.cut !== (c.cutAt || 0) || (prev.model && prev.model !== p.model)) return null;
+  if (gap >= 60 * 60000 || prev.cut !== (c.cutAt || 0) || (prev.model && prev.model !== o.mdl.model)) return null;
   if (write < 5000 || (prev.tok ? prev.tok - read < 5000 : read >= write)) return null;
   const why = [];
   if (prev.mem !== o.memText) why.push('メモリを今のものに入れかえた（ほかの部屋で書いた・設定で直した・整理した・取り消したなど）');
@@ -1444,7 +1460,7 @@ function checkMiss(c, p, prev, u, o, hs){
   const touched = [...new Set((c.touched || []).filter(x => x.at > prev.at).map(x => x.k))];
   if (touched.length) why.push(`前の頼みのあとに、${touched.join('・')}`);
   if (!o.ttl) why.push('この返事は5分のキャッシュで送った（前も5分だったなら、5分あいて切れたのかもしれない）');
-  const inP = (Number(p.priceIn) || 10) / 1e6;
+  const inP = (Number(o.mdl.priceIn) || 10) / 1e6;
   return { read, write, w1h, w5m, input, prev: prev.tok || null, gap: Math.round(gap / 60000), why, cost: w1h * inP * 2 + w5m * inP * 1.25 };
 }
 // 会話の中身を変えたこと（書き直し・作り直し・取り消し・日記を消す）を覚えておく。見張りの「考えられること」に使う
@@ -1495,7 +1511,7 @@ function buildBody(p, apiMsgs, o){
     const lastC = messages[ci].content;
     lastC[lastC.length - 1].cache_control = cc;
   }
-  const body = { model: p.model, max_tokens: MAX_TOKENS, stream: true, system, messages, tools: TOOLS };
+  const body = { model: o.mdl.model, max_tokens: MAX_TOKENS, stream: true, system, messages, tools: TOOLS };
   if (o.think){
     body.thinking = { type: 'adaptive' };
     // 考えた中身は省略されて返ってくることがあるので、要約を返すように頼む
@@ -1508,7 +1524,7 @@ function friendly(status, msg = '', type = ''){
   if (/credit|balance/i.test(msg)) return 'クレジットが足りないみたい。開発者サイトで残高を確かめてね';
   if (status === 401) return 'APIキーが違うみたい。設定で貼り直してね';
   if (status === 403) return 'このキーでは使えないみたい。キーとモデルを確かめてね';
-  if (status === 404 || /model/i.test(msg) && status === 400) return 'モデルが見つからないみたい。お部屋の設定でモデル名を確かめてね';
+  if (status === 404 || /model/i.test(msg) && status === 400) return 'モデルが見つからないみたい。入力欄のモデル名を押して確かめてね';
   if (status === 413 || /too long|too large/i.test(msg)) return '送る量が大きすぎたみたい。新しいチャットにしてね';
   if (status === 429) return '短い間に送りすぎたみたい。少し待ってからもう一度送ってね';
   if (status === 529 || type === 'overloaded_error' || /overloaded/i.test(msg)) return '混みあってて返事が来なかったよ。もう一度送ってね';
@@ -1597,10 +1613,11 @@ async function callClaude(p, apiMsgs, signal, onText, usage, o){
 }
 
 // 返事をもらう。メモリの道具が使われたら、結果を返してもう一度（最大4回）
-async function converse(p, msgs, signal, onText, cutAt, c){
+// mdl は使うモデルと料金（modelOf）。ひとつの返事のあいだは、途中で選び直されても変えない
+async function converse(p, msgs, signal, onText, cutAt, c, mdl){
   const apiMsgs = toApiMessages(cutAt ? msgs.slice(cutAt) : msgs);
   if (cutAt && apiMsgs.length) apiMsgs[0].content.unshift({ type: 'text', text: '（ここより前の会話は、長くなったので省いてある。必要なら search_past で探せる）' });
-  const o = { ttl: true, think: p.think !== false, display: true, cacheIdx: apiMsgs.length - 1 };
+  const o = { ttl: true, think: p.think !== false, display: true, cacheIdx: apiMsgs.length - 1, mdl };
   const prev = c && c.sysMem && c.sysMem[p.id] ? Object.assign({}, c.sysMem[p.id]) : null;
   if (c) o.memText = sysMemFor(c, p, true);
   let shown = '', thoughts = '', miss = null;
@@ -1612,11 +1629,11 @@ async function converse(p, msgs, signal, onText, cutAt, c){
     try {
       r = await callClaude(p, apiMsgs, signal, t => onText(shown + sep + t), usage, o);
     } catch (e){
-      addCost(p, usage);
+      addCost(mdl, usage);
       e.partial = shown; e.notes = notes; e.fell = o.fell; e.miss = miss; e.ops = ops;
       throw e;
     }
-    addCost(p, usage);
+    addCost(mdl, usage);
     if (c && c.sysMem && c.sysMem[p.id]) c.sysMem[p.id].at = Date.now();
     if (round === 0 && c) miss = checkMiss(c, p, prev, usage, o, apiMsgs.heavyStart);
     if (r.text.trim()) shown += sep + r.text;
@@ -1646,6 +1663,7 @@ const THINK_TR_VER = 2;
 
 // キャッシュ読み込みは入力の何倍か（一覧にないモデルは0.1倍）
 function readMult(model){ const m = MODELS.find(x => x[0] === model); return m && m[1] ? m[4] / m[1] : 0.1; }
+// p は { model, priceIn, priceOut } を持つもの（modelOf の返すもの、または日記の eff）
 function addCost(p, u){
   if (!u || (!u.input_tokens && !u.output_tokens && !u.cache_read_input_tokens && !u.cache_creation_input_tokens)) return;
   const inP = (Number(p.priceIn) || 10) / 1e6, outP = (Number(p.priceOut) || 50) / 1e6;
@@ -1724,13 +1742,15 @@ async function runGroup(cid, skip){
   // 「もう一度」のときは、もう返事したひとを飛ばして、エラーになったひとから続ける
   const order = skip ? fullOrder.filter(m => !skip.has(m.id)) : fullOrder;
   if (!order.length){ setErr(cid, null); renderIf(cid, { keepScroll: true }); return; }
+  if (!c.model) c.model = g.model; // 話しはじめたチャットは、このモデルのまま（0.16.11）
   setErr(cid, null);
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ S.ui.anchor = i; break; }
   S.ui.userScrolled = false;
   let first = true;
   for (const mem of order){
     // 部屋のモデルで、そのひと自身のカスタム指示・ナレッジ・メモリを使って話す
-    const eff = Object.assign({}, mem, { model: g.model, priceIn: g.priceIn, priceOut: g.priceOut, think: g.think !== false, _scene: sceneText(g, members, mem) });
+    const mdl = modelOf(c, g);
+    const eff = Object.assign({}, mem, mdl, { think: g.think !== false, _scene: sceneText(g, members, mem) });
     S.stream = { chatId: cid, who: mem.id, text: '', shown: 0, done: false, ctrl: new AbortController() };
     // 合わせる相手（アリサのメッセージ）がこの画面にないとき（あとから開き直したなど）は、位置をそのままにする
     renderIf(cid, (first || !S.ui.userScrolled) && S.ui.anchor != null ? { anchor: true } : { keepScroll: true });
@@ -1739,7 +1759,7 @@ async function runGroup(cid, skip){
     let stop = false;
     const before = mem.memory || '', omoBefore = mem.omoide || '';
     try {
-      const r = await converse(eff, groupView(msgs, mem), S.stream.ctrl.signal, t => { if (S.stream) S.stream.text = t; }, c.cutAt || 0, c);
+      const r = await converse(eff, groupView(msgs, mem), S.stream.ctrl.signal, t => { if (S.stream) S.stream.text = t; }, c.cutAt || 0, c, mdl);
       if (S.stream){
         S.stream.done = true;
         await Promise.race([
@@ -1786,6 +1806,8 @@ async function runAssistant(cid){
   if (isGroup(p)) return runGroup(cid);
   const msgs = await getMsgs(cid);
   if (!S.settings.apiKey){ setErr(cid, { message: '設定でAPIキーを貼ってね', retry: true }); renderIf(cid); return; }
+  if (!c.model) c.model = p.model; // 話しはじめたチャットは、このモデルのまま（あとからお部屋の設定を変えても変わらない。0.16.11）
+  const mdl = modelOf(c, p);
   S.stream = { chatId: cid, text: '', shown: 0, done: false, ctrl: new AbortController() };
   setErr(cid, null);
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'user'){ S.ui.anchor = i; break; }
@@ -1794,7 +1816,7 @@ async function runAssistant(cid){
   nextFrame(pump);
   const before = p.memory || '';
   try {
-    const r = await converse(p, msgs, S.stream.ctrl.signal, t => { if (S.stream) S.stream.text = t; }, c.cutAt || 0, c);
+    const r = await converse(p, msgs, S.stream.ctrl.signal, t => { if (S.stream) S.stream.text = t; }, c.cutAt || 0, c, mdl);
     // 流しきるのを待つ（アプリが裏にいて画面が止まっていても、4秒で先に進む）
     if (S.stream){
       S.stream.done = true;
@@ -1857,9 +1879,9 @@ function dayText(days){
   return `${a[0]}〜${a[a.length - 1]}のうちの${a.length}日`;
 }
 // 本人の目線：みんなの部屋なら部屋のモデルで、その場所のことも渡す
-function diaryEff(room, writer){
-  if (!isGroup(room)) return room;
-  return Object.assign({}, writer, { model: room.model, priceIn: room.priceIn, priceOut: room.priceOut, think: room.think !== false, _scene: sceneText(room, groupMembers(room), writer, true) });
+function diaryEff(room, writer, c){
+  if (!isGroup(room)) return Object.assign({}, room, modelOf(c, room));
+  return Object.assign({}, writer, modelOf(c, room), { think: room.think !== false, _scene: sceneText(room, groupMembers(room), writer, true) });
 }
 function diaryDays(msgs){
   const map = new Map();
@@ -1898,8 +1920,8 @@ function diarySheetBody(c, room, sh){
   h += `<label class="f" for="diaryNote">ひとこと（なくてもいいよ）</label>
     <textarea class="t small" id="diaryNote" placeholder="たとえば「コスモスの日編」で、など">${esc(sh.note || '')}</textarea>`;
   if (writer){
-    const e = diaryEstimate(diaryEff(room, writer), msgs, sh.days);
-    h += `<div class="hint">選んだ日の会話を、切ったところより前も全部渡すよ。写真も全部（小さくして）。<br>${esc(modelLabel(isGroup(room) ? room.model : writer.model))}・会話${e.chars >= 10000 ? man(e.chars) : e.chars}字・写真${e.photos}枚・めやす${money(e.cost)}くらい（書く長さで変わる）</div>`;
+    const e = diaryEstimate(diaryEff(room, writer, c), msgs, sh.days);
+    h += `<div class="hint">選んだ日の会話を、切ったところより前も全部渡すよ。写真も全部（小さくして）。<br>${esc(modelLabel(modelOf(c, room).model))}・会話${e.chars >= 10000 ? man(e.chars) : e.chars}字・写真${e.photos}枚・めやす${money(e.cost)}くらい（書く長さで変わる）</div>`;
   }
   h += `<button class="btn" data-act="startDiary" style="margin-top:14px"${sel.size && writer ? '' : ' disabled'}>書いてもらう</button>`;
   return h;
@@ -2019,7 +2041,7 @@ async function makeDiary(cid, opts){
   if ((S.stream && S.stream.chatId === cid) || S.running === cid){ toast('返事が終わってから頼んでね'); return; }
   const writer = isGroup(room) ? (persona(opts.who) || groupMembers(room)[0]) : room;
   if (!writer){ toast('書くひとがいないよ'); return; }
-  const eff = diaryEff(room, writer);
+  const eff = diaryEff(room, writer, c);
   const set = new Set(opts.days);
   const sub = msgs.filter(m => !m.diary && set.has(dayOf(m)));
   if (!sub.length){ toast('その日の会話が見つからないよ'); return; }
@@ -2554,7 +2576,7 @@ const actions = {
     const finished = ops => (ops || []).some(o => o.type === 'rewrite');
     try {
       let r = null;
-      try { r = await converse(p, [{ role: 'user', text: organizeAsk(before.length, lim) }], ctrl.signal, () => {}, 0); }
+      try { r = await converse(p, [{ role: 'user', text: organizeAsk(before.length, lim) }], ctrl.signal, () => {}, 0, undefined, modelOf(c, p)); }
       catch (e){
         // メモリの書き直しまで済んでいたら、最後のひとことだけ失敗したということなので、整理できたと数える
         if (!finished(e.ops)){
@@ -2877,10 +2899,8 @@ async function revertRemoved(c, removed){
 function setModel(v){
   const c = chat(S.view.id), p = c && persona(c.personaId);
   if (!p) return;
-  p.model = v;
-  const pr = priceFor(v);
-  if (pr){ p.priceIn = pr[0]; p.priceOut = pr[1]; }
-  savePersonas();
+  c.model = v; // このチャットだけ。お部屋の設定（新しいチャットのはじまりのモデル）と、ほかのチャットは変えない（0.16.11）
+  saveChats();
   S.ui.sheet = null;
   toast(`${modelLabel(v)}にしたよ`);
   render({ keepScroll: true });
